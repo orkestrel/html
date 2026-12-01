@@ -1,4 +1,4 @@
-import type { Matrix, MatrixCase, MatrixValue, StateScenario } from '@orkestrel/test'
+import type { MatrixCase, StateScenario } from '@orkestrel/test'
 import type { HTMLNode } from '@src/core'
 import { filterMatrixDistinct, requireValue } from '@orkestrel/test'
 import { createHTML, renderHTML } from '@src/core'
@@ -465,64 +465,4 @@ export function buildHTMLStreamScenarios(): ReadonlyArray<
 			},
 		},
 	]
-}
-
-/** Clones a matrix with the named row removed for negative-control testing. */
-export function cloneHTMLMatrixWithDroppedRow(matrix: Matrix, id: string): Matrix {
-	return {
-		...matrix,
-		rows: matrix.rows.filter((row) => row.id !== id),
-	}
-}
-
-/** Clones a matrix with a duplicated row carrying a conflicting outcome value. */
-export function cloneHTMLMatrixWithConflictingRow(
-	matrix: Matrix,
-	sourceId: string,
-	duplicateId: string,
-	key: string,
-	value: MatrixValue,
-): Matrix {
-	const source = requireValue(
-		matrix.rows.find((row) => row.id === sourceId),
-		`Missing matrix row: ${sourceId}`,
-	)
-	const conflicting = {
-		...source,
-		id: duplicateId,
-		outcomes: source.outcomes.map((outcome) => (outcome.key === key ? { key, value } : outcome)),
-	}
-	return {
-		...matrix,
-		rows: [...matrix.rows, conflicting],
-	}
-}
-
-/** Clones a matrix with one row's `to` transition target rewritten. */
-export function cloneHTMLMatrixWithTransitionTarget(
-	matrix: Matrix,
-	id: string,
-	to: string,
-): Matrix {
-	return {
-		...matrix,
-		rows: matrix.rows.map((row) =>
-			row.id === id
-				? {
-						...row,
-						outcomes: row.outcomes.map((outcome) =>
-							outcome.key === 'to' ? { key: 'to', value: to } : outcome,
-						),
-					}
-				: row,
-		),
-	}
-}
-
-/** Clones a matrix with one row's `why` rationale rewritten. */
-export function cloneHTMLMatrixWithSpokenWhy(matrix: Matrix, id: string, why: string): Matrix {
-	return {
-		...matrix,
-		rows: matrix.rows.map((row) => (row.id === id ? { ...row, why } : row)),
-	}
 }

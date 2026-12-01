@@ -1,7 +1,10 @@
 import { fileURLToPath } from 'node:url'
 import {
+	appendMatrixConflict,
 	collectMatrixOwed,
+	dropMatrixRow,
 	executeScenarios,
+	replaceMatrixWhy,
 	scanMatrix,
 	scanMatrixCases,
 	scanMatrixConflicts,
@@ -15,9 +18,6 @@ import { readMatrix } from '@orkestrel/test/server'
 import { describe, expect, it } from 'vitest'
 import {
 	buildHTMLStreamScenarios,
-	cloneHTMLMatrixWithConflictingRow,
-	cloneHTMLMatrixWithDroppedRow,
-	cloneHTMLMatrixWithSpokenWhy,
 	collectHTMLMatrixCases,
 	createHTMLStreamScenarioContext,
 	HTML_DISTILL_REGIONS,
@@ -114,7 +114,7 @@ describe('integration — html decision and transition matrix', () => {
 
 describe('integration — html matrix planted-fault negative controls', () => {
 	it('catches a dropped stream transition row through transition and case scanners', async () => {
-		const mutated = cloneHTMLMatrixWithDroppedRow(HTML_MATRIX, 'html-24')
+		const mutated = dropMatrixRow(HTML_MATRIX, 'html-24')
 		const transitionFindings = scanMatrixTransitions(mutated, {
 			states: HTML_STREAM_STATES,
 			events: HTML_STREAM_EVENTS,
@@ -130,12 +130,12 @@ describe('integration — html matrix planted-fault negative controls', () => {
 	})
 
 	it('catches a planted conflicting outcome through scanMatrix', () => {
-		const mutated = cloneHTMLMatrixWithConflictingRow(
+		const mutated = appendMatrixConflict(
 			HTML_MATRIX,
 			'html-6',
-			'html-999',
 			'disposition',
 			'retained',
+			'html-999',
 		)
 		const findings = scanMatrix(mutated)
 
@@ -167,10 +167,7 @@ describe('integration — html matrix planted-fault negative controls', () => {
 	})
 
 	it('catches a non-terminal deadlock sink through scanMatrixTransitions', () => {
-		const trapped = cloneHTMLMatrixWithDroppedRow(
-			cloneHTMLMatrixWithDroppedRow(HTML_MATRIX, 'html-26'),
-			'html-27',
-		)
+		const trapped = dropMatrixRow(dropMatrixRow(HTML_MATRIX, 'html-26'), 'html-27')
 		const findings = scanMatrixTransitions(trapped, {
 			states: HTML_STREAM_STATES,
 			events: HTML_STREAM_EVENTS,
@@ -189,7 +186,7 @@ describe('integration — html matrix planted-fault negative controls', () => {
 	})
 
 	it('catches an ungrounded prose concept through scanMatrixSpoken', () => {
-		const mutated = cloneHTMLMatrixWithSpokenWhy(
+		const mutated = replaceMatrixWhy(
 			HTML_MATRIX,
 			'html-1',
 			'Coalescing under a widened allowlist drops text.',

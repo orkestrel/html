@@ -1,10 +1,17 @@
 import type { CollectionMutation } from './setup.js'
 import type { ElementNode, HTMLDocument, HTMLNode } from '@src/core'
-import { MAX_DEPTH } from '@src/core'
+import {
+	MAX_DEPTH,
+	SAFE_ELEMENTS,
+	SAFE_URL_SCHEMES,
+	UNSAFE_ELEMENTS,
+	URL_ATTRIBUTES,
+} from '@src/core'
 import { describe, expect, it } from 'vitest'
 import WHATWG_ENTITIES from './src/core/fixtures/entities.json' with { type: 'json' }
 import {
 	attemptCollectionMutation,
+	auditCommentCorpus,
 	buildBranchingHTMLElement,
 	buildCyclicHTMLNode,
 	buildDeepHTMLDocument,
@@ -28,12 +35,17 @@ import {
 	buildURLSafetyCorpus,
 	collectContiguousGroups,
 	collectDocumentCategories,
+	collectUnsafeCommentValues,
+	countHTMLChildren,
+	countHTMLLeaf,
 	countReachableHTMLNodes,
 	extractHTMLText,
 	hasAdjacentHTMLText,
 	measureHTMLDepth,
+	mutateHTMLPolicyCollections,
 	readHostileAllowlistOutcome,
 	restoreCollectionMutation,
+	restoreHTMLPolicyCollections,
 	returnHTMLNonIterator,
 	throwHostileHTMLAccess,
 	throwHostileHTMLGetter,
@@ -561,5 +573,69 @@ describe('setup - document traversal helpers', () => {
 			}),
 		).toBe(0)
 		expect(measureHTMLDepth(buildDeepHTMLDocument(500))).toBe(500)
+	})
+})
+
+describe('setup - fold, comment audit, and policy helpers', () => {
+	it('counts one plus the sum of child counts and returns one per leaf', () => {
+		const node: ElementNode = {
+			category: 'element',
+			name: 'div',
+			attributes: [],
+			children: [],
+		}
+
+		expect(countHTMLLeaf()).toBe(1)
+		expect(countHTMLChildren(node, [])).toBe(1)
+		expect(countHTMLChildren(node, [2, 3])).toBe(6)
+	})
+
+	it('collects only comment values violating HTML comment boundary invariants', () => {
+		const document: HTMLDocument = {
+			category: 'document',
+			children: [
+				{ category: 'comment', value: 'safe comment' },
+				{ category: 'comment', value: '>leading' },
+				{ category: 'comment', value: '->dash' },
+				{
+					category: 'element',
+					name: 'div',
+					attributes: [],
+					children: [
+						{ category: 'comment', value: 'inner--ok' },
+						{ category: 'comment', value: 'a-->b' },
+						{ category: 'comment', value: 'c--!>d' },
+					],
+				},
+			],
+		}
+
+		expect(collectUnsafeCommentValues(document)).toEqual(['>leading', '->dash', 'a-->b', 'c--!>d'])
+	})
+
+	it('audits valid comment sources with zero invariant or roundtrip failures', () => {
+		expect(auditCommentCorpus(['<!--ok-->', '<!--a--b-->', '<p>text</p>'])).toEqual({
+			invariantFailures: [],
+			roundtripFailures: [],
+		})
+	})
+
+	it('leaves frozen HTML policy collections intact across mutation and restoration', () => {
+		const unsafeBefore = [...UNSAFE_ELEMENTS]
+		const urlBefore = [...URL_ATTRIBUTES]
+		const safeBefore = [...SAFE_ELEMENTS]
+		const schemesBefore = [...SAFE_URL_SCHEMES]
+
+		mutateHTMLPolicyCollections()
+		expect([...UNSAFE_ELEMENTS]).toEqual(unsafeBefore)
+		expect([...URL_ATTRIBUTES]).toEqual(urlBefore)
+		expect([...SAFE_ELEMENTS]).toEqual(safeBefore)
+		expect([...SAFE_URL_SCHEMES]).toEqual(schemesBefore)
+
+		restoreHTMLPolicyCollections()
+		expect(UNSAFE_ELEMENTS).toContain('script')
+		expect(URL_ATTRIBUTES).toContain('href')
+		expect(SAFE_ELEMENTS).not.toContain('script')
+		expect(SAFE_URL_SCHEMES).not.toContain('javascript')
 	})
 })
