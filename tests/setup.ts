@@ -1,5 +1,14 @@
 import type { ElementNode, HTMLDocument, HTMLNode } from '@src/core'
-import { MAX_DEPTH, parseDocument } from '@src/core'
+import {
+	MAX_DEPTH,
+	parseDocument,
+	renderHTML,
+	SAFE_ELEMENTS,
+	SAFE_URL_SCHEMES,
+	UNSAFE_ELEMENTS,
+	URL_ATTRIBUTES,
+	walkNodes,
+} from '@src/core'
 import WHATWG_ENTITIES from './src/core/fixtures/entities.json' with { type: 'json' }
 
 /** Counts a node together with its accumulated child counts. */
@@ -919,4 +928,134 @@ export function measureHTMLDepth(document: HTMLDocument): number {
 		for (const child of entry.node.children) pending.push({ node: child, depth })
 	}
 	return depths.reduce((maximum, depth) => Math.max(maximum, depth), 0)
+}
+
+/** Collects comment values that violate HTML comment boundary invariants. */
+export function collectUnsafeCommentValues(document: HTMLDocument): readonly string[] {
+	const violations: string[] = []
+	for (const node of walkNodes(document)) {
+		if (
+			node.category === 'comment' &&
+			(node.value.startsWith('>') ||
+				node.value.startsWith('->') ||
+				node.value.includes('-->') ||
+				node.value.includes('--!>'))
+		) {
+			violations.push(node.value)
+		}
+	}
+	return violations
+}
+
+/** Audits every source in a corpus for comment invariants and canonical roundtrip equality. */
+export function auditCommentCorpus(sources: readonly string[]): {
+	readonly invariantFailures: readonly string[]
+	readonly roundtripFailures: readonly string[]
+} {
+	const invariantFailures: string[] = []
+	const roundtripFailures: string[] = []
+	for (const source of sources) {
+		const document = parseDocument(source)
+		for (const value of collectUnsafeCommentValues(document)) {
+			invariantFailures.push(`${source}: ${value}`)
+		}
+		const reparsed = parseDocument(renderHTML(document))
+		if (JSON.stringify(reparsed) !== JSON.stringify(document)) roundtripFailures.push(source)
+	}
+	return { invariantFailures, roundtripFailures }
+}
+
+/** Attempts to weaken the exported sanitizer policy collections in place. */
+export function mutateHTMLPolicyCollections(): void {
+	const deleteUnsafe = Reflect.get(UNSAFE_ELEMENTS, 'delete')
+	const deleteURL = Reflect.get(URL_ATTRIBUTES, 'delete')
+	const addElement = Reflect.get(SAFE_ELEMENTS, 'add')
+	const addScheme = Reflect.get(SAFE_URL_SCHEMES, 'add')
+	if (typeof deleteUnsafe === 'function') {
+		Reflect.apply(deleteUnsafe, UNSAFE_ELEMENTS, ['script'])
+	} else {
+		const index = Reflect.apply(Array.prototype.indexOf, UNSAFE_ELEMENTS, ['script'])
+		if (typeof index === 'number' && index >= 0) {
+			Reflect.deleteProperty(UNSAFE_ELEMENTS, String(index))
+		}
+	}
+	if (typeof deleteURL === 'function') {
+		Reflect.apply(deleteURL, URL_ATTRIBUTES, ['href'])
+	} else {
+		const index = Reflect.apply(Array.prototype.indexOf, URL_ATTRIBUTES, ['href'])
+		if (typeof index === 'number' && index >= 0) {
+			Reflect.deleteProperty(URL_ATTRIBUTES, String(index))
+		}
+	}
+	if (typeof addElement === 'function') Reflect.apply(addElement, SAFE_ELEMENTS, ['script'])
+	if (typeof addScheme === 'function') {
+		Reflect.apply(addScheme, SAFE_URL_SCHEMES, ['javascript'])
+	}
+}
+
+/** Restores any mutations applied by {@link mutateHTMLPolicyCollections}. */
+export function restoreHTMLPolicyCollections(): void {
+	const addUnsafe = Reflect.get(UNSAFE_ELEMENTS, 'add')
+	const addURL = Reflect.get(URL_ATTRIBUTES, 'add')
+	const deleteElement = Reflect.get(SAFE_ELEMENTS, 'delete')
+	const deleteScheme = Reflect.get(SAFE_URL_SCHEMES, 'delete')
+	if (typeof addUnsafe === 'function') Reflect.apply(addUnsafe, UNSAFE_ELEMENTS, ['script'])
+	if (typeof addURL === 'function') Reflect.apply(addURL, URL_ATTRIBUTES, ['href'])
+	if (typeof deleteElement === 'function') {
+		Reflect.apply(deleteElement, SAFE_ELEMENTS, ['script'])
+	}
+	if (typeof deleteScheme === 'function') {
+		Reflect.apply(deleteScheme, SAFE_URL_SCHEMES, ['javascript'])
+	}
+}
+
+/** Collects sorted distinct non-document node categories across a corpus. */
+export function collectDocumentCategories(corpus: readonly HTMLDocument[]): readonly string[] {
+	const categories = new Set<string>()
+	for (const document of corpus) {
+		const pending: HTMLNode[] = [...document.children]
+		while (pending.length > 0) {
+			const node = pending.pop()
+			if (node === undefined) continue
+			categories.add(node.category)
+			if (node.category === 'element') pending.push(...node.children)
+		}
+	}
+	return [...categories].sort()
+}
+
+/** Collects contiguous group headers in first-appearance order. */
+export function collectContiguousGroups<T extends { readonly group: string }>(
+	corpus: readonly T[],
+): readonly string[] {
+	const groups: string[] = []
+	for (const threat of corpus) {
+		if (groups.at(-1) !== threat.group) groups.push(threat.group)
+	}
+	return groups
+}
+
+/** Evaluates iterating a hostile allowlist and summarizes the result or error. */
+export function readHostileAllowlistOutcome(allowlist: Iterable<string>): string {
+	try {
+		const members = [...allowlist]
+		return `iterated ${members.length}`
+	} catch (error) {
+		if (error instanceof TypeError) return 'TypeError'
+		if (error instanceof Error) return error.message
+		return 'unknown'
+	}
+}
+
+/** Counts distinct reachable child nodes in a DAG-shaped HTML document. */
+export function countReachableHTMLNodes(document: HTMLDocument): number {
+	const visited = new Set<HTMLNode>()
+	const pending: HTMLNode[] = [...document.children]
+	while (pending.length > 0) {
+		const node = pending.pop()
+		if (node === undefined || visited.has(node)) continue
+		visited.add(node)
+		if (node.category === 'element') pending.push(...node.children)
+	}
+	return visited.size
 }

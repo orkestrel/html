@@ -5,6 +5,7 @@
 import type { HTMLHandlerMap, HTMLNode } from '@src/core'
 import { GuideCommand } from '@orkestrel/guide/server'
 import { readInventory } from '@orkestrel/test/server'
+import { collectStream } from '@orkestrel/test'
 import { createVitest } from 'vitest/node'
 
 /** Every fence language this package's guides are allowed to use. */
@@ -122,7 +123,7 @@ await new GuideCommand({
 		'Missing package identity module',
 	)
 
-	it('manifest lists at least one guide', () => {
+	it('lists at least one guide in the manifest', () => {
 		expect(report.input).toEqual([])
 		expect(rows.length).toBeGreaterThan(0)
 		expect(rows.map((row) => row.entry.spec)).toContain(GUIDE_SPEC)
@@ -145,13 +146,14 @@ await new GuideCommand({
 	// than reporting two absences as agreement.
 	it('opens the README with the guide tagline', () => {
 		expect(isObject(manifest)).toBe(true)
-		if (!isObject(manifest)) return
+		if (!isObject(manifest)) throw new Error('Expected object manifest')
 		expect(Reflect.get(manifest, 'name')).toBe(identity)
 		expect(report.pitch).toEqual([])
 	})
 
-	for (const { entry, guide, source } of rows) {
-		describe(`${entry.concept}`, () => {
+	describe.for(rows.map((row) => [row.entry.concept, row] as const))(
+		'%s',
+		([, { entry, guide, source }]) => {
 			it('uses only listed fence languages', () => {
 				expect(report.fences.filter((finding) => finding.spec === entry.spec)).toEqual([])
 			})
@@ -214,8 +216,8 @@ await new GuideCommand({
 			it('links only to test files that exist', () => {
 				expect(report.tests.filter((finding) => finding.spec === entry.spec)).toEqual([])
 			})
-		})
-	}
+		},
+	)
 
 	// The EXECUTED half. Every preceding check reads a name — from the guide text or
 	// from the barrel — and a name that resolves proves nothing about the sentence
@@ -286,13 +288,7 @@ await new GuideCommand({
 		it("streams the root's direct children through a reader and an async iteration", async () => {
 			const page = createHTML('<h1>Title</h1><p>First.</p><p>Second.</p>')
 
-			const read: string[] = []
-			const reader = page.stream().getReader()
-			for (;;) {
-				const result = await reader.read()
-				if (result.done) break
-				read.push(result.value.category)
-			}
+			const read = (await collectStream(page.stream())).map((node) => node.category)
 			expect(read).toEqual(['element', 'element', 'element'])
 
 			const iterated: string[] = []

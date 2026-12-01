@@ -63,7 +63,7 @@ import {
 } from '../../setup.js'
 
 describe('HTML escaping and URL helpers', () => {
-	it('resolveDerivations keeps one source and refuses conflicting identities', () => {
+	it('`resolveDerivations` keeps one source and refuses conflicting identities', () => {
 		const node: HTMLNode = { category: 'text', value: 'x' }
 		const other: HTMLNode = { category: 'text', value: 'x' }
 		expect(resolveDerivations([[node, node]]).get(node)).toBe(node)
@@ -82,7 +82,7 @@ describe('HTML escaping and URL helpers', () => {
 		expect(resolveDerivations([]).size).toBe(0)
 	})
 
-	it('scanHTMLIndex visits ascending indices and stops at the first refusal', () => {
+	it('`scanHTMLIndex` visits ascending indices and stops at the first refusal', () => {
 		const reads = createRecorder<readonly [number]>()
 		expect(
 			scanHTMLIndex(2, 8, (index) => {
@@ -95,7 +95,7 @@ describe('HTML escaping and URL helpers', () => {
 		expect(scanHTMLIndex(0, 3, () => true)).toBe(3)
 	})
 
-	it('scanHTMLIndex propagates a predicate failure without visiting later indices', () => {
+	it('`scanHTMLIndex` propagates a predicate failure without visiting later indices', () => {
 		const reads = createRecorder<readonly [number]>()
 		const failure = new Error('predicate')
 		expect(() =>
@@ -108,7 +108,7 @@ describe('HTML escaping and URL helpers', () => {
 		expect(reads.calls).toEqual([[0], [1], [2]])
 	})
 
-	it('scanHTMLAttributeValue decodes complete values and refuses broken boundaries', () => {
+	it('`scanHTMLAttributeValue` decodes complete values and refuses broken boundaries', () => {
 		expect(scanHTMLAttributeValue('"a&amp;b">', 0)).toEqual(['a&b', 9])
 		expect(scanHTMLAttributeValue('value >', 0)).toEqual(['value', 5])
 		expect(scanHTMLAttributeValue('"x"tail>', 0)).toBeUndefined()
@@ -116,7 +116,7 @@ describe('HTML escaping and URL helpers', () => {
 		expect(scanHTMLAttributeValue('>', 0)).toBeUndefined()
 	})
 
-	it('renderHTMLPart combines rendered children and refuses unsafe leaf syntax', () => {
+	it('`renderHTMLPart` combines rendered children and refuses unsafe leaf syntax', () => {
 		expect(renderHTMLPart({ category: 'text', value: '<' }, [])).toBe('&lt;')
 		expect(renderHTMLPart({ category: 'document', children: [] }, ['a', 'b'])).toBe('ab')
 		expect(renderHTMLPart({ category: 'comment', value: '-->' }, [])).toBe('')
@@ -125,18 +125,18 @@ describe('HTML escaping and URL helpers', () => {
 		).toBe('<p>x</p>')
 	})
 
-	it('normalizeSource maps normalized boundaries to original UTF-16 offsets', () => {
+	it('`normalizeSource` maps normalized boundaries to original UTF-16 offsets', () => {
 		const [source, offsets] = normalizeSource('A\r\n𝕏\r\0B')
 		expect(source).toBe('A\n𝕏\n\uFFFDB')
 		expect(offsets).toEqual([0, 1, 3, 4, 5, 6, 7, 8])
 		expect(projectSpan(offsets, 2, 4)).toEqual({ start: 3, end: 5 })
 	})
 
-	it('projectSpan refuses an uncovered boundary', () => {
+	it('`projectSpan` refuses an uncovered boundary', () => {
 		expect(projectSpan([0, 1], 1, 2)).toBeUndefined()
 	})
 
-	it('findOpenPosition returns the last represented position of an open name', () => {
+	it('`findOpenPosition` returns the last represented position of an open name', () => {
 		expect(findOpenPosition(new Map([['p', [1]]]), new Map(), 'p')).toEqual({
 			overflow: false,
 			position: 1,
@@ -153,40 +153,40 @@ describe('HTML escaping and URL helpers', () => {
 		).toEqual({ overflow: false, position: 4 })
 	})
 
-	it('findOpenPosition returns undefined for a name no stack records', () => {
+	it('`findOpenPosition` returns undefined for a name no stack records', () => {
 		expect(findOpenPosition(new Map([['p', [1]]]), new Map(), 'div')).toBeUndefined()
 		expect(findOpenPosition(new Map([['p', [1]]]), new Map([['b', [0]]]), 'div')).toBeUndefined()
 		expect(findOpenPosition(new Map(), new Map(), 'p')).toBeUndefined()
 	})
 
-	it('findOpenPosition prefers an overflow occurrence over a represented one', () => {
+	it('`findOpenPosition` prefers an overflow occurrence over a represented one', () => {
 		const represented = new Map([['p', [1]]])
 		const overflow = new Map([['p', [0, 3]]])
 		expect(findOpenPosition(represented, overflow, 'p')).toEqual({ overflow: true, position: 3 })
 		expect(findOpenPosition(new Map(), overflow, 'p')).toEqual({ overflow: true, position: 3 })
 	})
 
-	it('projectDepth leaves a represented position on its own scale', () => {
+	it('`projectDepth` leaves a represented position on its own scale', () => {
 		expect(projectDepth(false, 2, 5)).toBe(2)
 		expect(projectDepth(false, 0, 64)).toBe(0)
 	})
 
-	it('projectDepth measures an overflow position below the whole represented stack', () => {
+	it('`projectDepth` measures an overflow position below the whole represented stack', () => {
 		expect(projectDepth(true, 2, 5)).toBe(7)
 		expect(projectDepth(true, 0, 5)).toBe(5)
 	})
 
-	it('projectDepth ranks every overflow position deeper than every represented one', () => {
+	it('`projectDepth` ranks every overflow position deeper than every represented one', () => {
 		const height = 4
 		const deepestRepresented = projectDepth(false, height - 1, height)
 		expect(projectDepth(true, 0, height)).toBeGreaterThan(deepestRepresented)
 	})
 
-	it('lowercaseASCII folds only ASCII uppercase characters', () => {
+	it('`lowercaseASCII` folds only ASCII uppercase characters', () => {
 		expect(lowercaseASCII('HTML-İ-Ω-ω')).toBe('html-İ-Ω-ω')
 	})
 
-	it('decodeEntities decodes decimal, hexadecimal, invalid-scalar, and named references', () => {
+	it('`decodeEntities` decodes decimal, hexadecimal, invalid-scalar, and named references', () => {
 		expect(decodeEntities('&#65; &#x1F600;')).toBe('A 😀')
 		expect(decodeEntities('&#0; &#xD800; &#1114112;')).toBe('\uFFFD \uFFFD \uFFFD')
 		expect(decodeEntities('&amp; &copy; &Alpha; &nbsp;')).toBe('& © Α \u00A0')
@@ -223,19 +223,18 @@ describe('HTML escaping and URL helpers', () => {
 	})
 
 	it('audits every security-relevant generated entity value against the reviewed set', () => {
-		const controls: string[] = []
-		const punctuation: string[] = []
-		for (const [name, value] of Object.entries(NAMED_ENTITIES)) {
-			if (
+		const entries = Object.entries(NAMED_ENTITIES)
+		const controls = entries
+			.filter(([, value]) =>
 				[...value].some((character) => {
 					const point = character.codePointAt(0)
 					return point !== undefined && (point <= 0x1f || point === 0x7f || character === '&')
-				})
-			) {
-				controls.push(name)
-			}
-			if (value === ':' || value === '/' || value === '\\') punctuation.push(name)
-		}
+				}),
+			)
+			.map(([name]) => name)
+		const punctuation = entries
+			.filter(([, value]) => value === ':' || value === '/' || value === '\\')
+			.map(([name]) => name)
 		expect(controls).toEqual(['AMP', 'NewLine', 'Tab', 'amp'])
 		expect(punctuation).toEqual(['bsol', 'colon', 'sol'])
 	})
@@ -433,7 +432,7 @@ describe('element and URL predicates', () => {
 })
 
 describe('scanning pieces', () => {
-	it('scanAttributes handles quoted, unquoted, minimized, duplicate, and hostile names', () => {
+	it('`scanAttributes` parses quoted, unquoted, minimized, duplicate, and hostile names', () => {
 		expect(
 			scanAttributes(' ID="first" id=second disabled empty="" title=\'a &amp; b\' __proto__=safe'),
 		).toEqual([
@@ -445,11 +444,11 @@ describe('scanning pieces', () => {
 		])
 	})
 
-	it('scanAttributes minimizes an unterminated quoted value', () => {
+	it('`scanAttributes` minimizes an unterminated quoted value', () => {
 		expect(scanAttributes(' title="unterminated')).toEqual([{ name: 'title' }])
 	})
 
-	it('scanAttributes keeps first values and order for duplicates after many distinct names', () => {
+	it('`scanAttributes` keeps first values and order for duplicates after many distinct names', () => {
 		// Base: e8376bf:src/core/helpers.ts:296 preserves the first occurrence in source order.
 		const distinct = Array.from({ length: 10_000 }, (_, index) => ({
 			name: `data-${index}`,
@@ -469,7 +468,7 @@ describe('scanning pieces', () => {
 		])
 	})
 
-	it('scanTag scans lowercased start and close tags and rejects incomplete tags', () => {
+	it('`scanTag` scans lowercased start and close tags and rejects incomplete tags', () => {
 		expect(scanTag('<DIV A=1>', 0)).toEqual({
 			name: 'div',
 			attributes: [{ name: 'a', value: '1' }],
@@ -496,7 +495,7 @@ describe('scanning pieces', () => {
 		])
 	})
 
-	it('scanComment handles standard, bogus, CDATA, and unterminated comments', () => {
+	it('`scanComment` parses standard, bogus, CDATA, and unterminated comments', () => {
 		expect(scanComment('<!--hello-->x', 0)).toEqual({
 			node: { category: 'comment', value: 'hello' },
 			next: 12,
@@ -509,7 +508,7 @@ describe('scanning pieces', () => {
 		})
 	})
 
-	it('scanComment closes abrupt and incorrectly closed forms into representable tokens', () => {
+	it('`scanComment` closes abrupt and incorrectly closed forms into representable tokens', () => {
 		expect(scanComment('<!-->x-->', 0)).toEqual({
 			node: { category: 'comment', value: '' },
 			next: 5,
@@ -524,7 +523,7 @@ describe('scanning pieces', () => {
 		})
 	})
 
-	it('scanDoctype handles simple, public, and system declarations', () => {
+	it('`scanDoctype` parses simple, public, and system declarations', () => {
 		expect(scanDoctype('<!DOCTYPE HTML>', 0)?.node).toEqual({
 			category: 'doctype',
 			name: 'html',
@@ -550,7 +549,7 @@ describe('scanning pieces', () => {
 		expect(scanDoctype('<!doctype html', 0)).toBeUndefined()
 	})
 
-	it('scanRawText finds a case-insensitive close and optionally decodes entities', () => {
+	it('`scanRawText` finds a case-insensitive close and optionally decodes entities', () => {
 		expect(scanRawText('a <b>&amp;</b></ScRiPt>x', 0, 'script')).toEqual({
 			node: { category: 'text', value: 'a <b>&amp;</b>' },
 			span: { start: 0, end: 14 },
@@ -571,12 +570,12 @@ describe('scanning pieces', () => {
 		})
 	})
 
-	it('scanRawText returns the exact source body boundary', () => {
+	it('`scanRawText` returns the exact source body boundary', () => {
 		const recovered = scanRawText('a</script <fake>>tail', 0, 'script')
 		expect(recovered.span).toEqual({ start: 0, end: 1 })
 	})
 
-	it('scanRawText truncates the scan offset while preserving the source span', () => {
+	it('`scanRawText` truncates the scan offset while preserving the source span', () => {
 		expect(scanRawText('</script>', 0.5, 'script')).toEqual({
 			node: { category: 'text', value: '' },
 			span: { start: 0.5, end: 0 },
@@ -748,7 +747,7 @@ describe('strict start tag parsing', () => {
 		expect(renderHTML(parseDocument(source))).toBe('<div disabled title><p>safe</p></div>')
 	})
 
-	it('handles large valid and unterminated quoted inputs', () => {
+	it('parses large valid and unterminated quoted inputs', () => {
 		const attributes = Array.from(
 			{ length: 10_000 },
 			(_, index) => ` data-${index}="${index}>value"`,
@@ -1343,14 +1342,14 @@ describe('renderHTML', () => {
 		expect(renderHTML(element)).toBe('<br data-x="a&amp;b">')
 	})
 
-	it('AST fixpoint: parseDocument(renderHTML(d)) deep-equals d', () => {
+	it('preserves AST fixpoint where parseDocument(renderHTML(d)) deep-equals d', () => {
 		for (const document of buildHTMLRoundtripCorpus()) {
 			expect(hasAdjacentHTMLText(document)).toBe(false)
 			expect(parseDocument(renderHTML(document))).toEqual(document)
 		}
 	})
 
-	it('Canonical idempotence: renderHTML(parseDocument(renderHTML(d))) equals renderHTML(d)', () => {
+	it('preserves canonical idempotence where renderHTML(parseDocument(renderHTML(d))) equals renderHTML(d)', () => {
 		for (const document of buildHTMLRoundtripCorpus()) {
 			const canonical = renderHTML(document)
 			expect(renderHTML(parseDocument(canonical))).toBe(canonical)
@@ -1413,7 +1412,7 @@ describe('renderText', () => {
 })
 
 describe('AST walkers', () => {
-	it('walkNodes yields depth-first pre-order with the root included', () => {
+	it('`walkNodes` yields depth-first pre-order with the root included', () => {
 		const document = parseDocument('<div><p>x<strong>y</strong></p><br></div>')
 		expect(
 			[...walkNodes(document)].map((node) =>
@@ -1422,7 +1421,7 @@ describe('AST walkers', () => {
 		).toEqual(['document', 'div', 'p', 'text', 'strong', 'text', 'br'])
 	})
 
-	it('foldNode is a total children-first catamorphism', () => {
+	it('`foldNode` evaluates as a total children-first catamorphism', () => {
 		const document = parseDocument('<p>x<strong>y</strong></p><!--z-->')
 		const handlers: HTMLHandlerMap<number> = {
 			document: countHTMLChildren,
@@ -1434,7 +1433,7 @@ describe('AST walkers', () => {
 		expect(foldNode(document, handlers)).toBe([...walkNodes(document)].length)
 	})
 
-	it('rewriteDocument preserves every reference for an identity rewrite', () => {
+	it('`rewriteDocument` preserves every reference for an identity rewrite', () => {
 		const document = parseDocument('<div><p>x</p><p>y</p></div>')
 		const div = document.children[0]
 		const [rewritten] = rewriteDocument(document, (node) => node)
@@ -1442,7 +1441,7 @@ describe('AST walkers', () => {
 		expect(rewritten.children[0]).toBe(div)
 	})
 
-	it('rewriteDocument invokes its handler bottom-up, including the document root', () => {
+	it('`rewriteDocument` invokes its handler bottom-up, including the document root', () => {
 		const document = parseDocument('<p>x</p>')
 		const order: string[] = []
 		rewriteDocument(document, (node) => {
@@ -1452,7 +1451,7 @@ describe('AST walkers', () => {
 		expect(order).toEqual(['text', 'p', 'document'])
 	})
 
-	it('rewriteDocument changes only the rewritten path and retains untouched siblings', () => {
+	it('`rewriteDocument` changes only the rewritten path and retains untouched siblings', () => {
 		const document = parseDocument('<div><p>x</p><p>y</p></div>')
 		const div = document.children[0]
 		if (div?.category !== 'element') throw new Error('expected div')

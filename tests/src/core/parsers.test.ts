@@ -10,11 +10,13 @@ import {
 import { attempt } from '@orkestrel/contract'
 import { describe, expect, it } from 'vitest'
 import {
+	auditCommentCorpus,
 	buildDeepHTMLInput,
 	buildHTMLAttributeInput,
 	buildHTMLCommentEnumeration,
 	buildHTMLRoundtripCorpus,
 	buildMixedHTMLInput,
+	collectUnsafeCommentValues,
 	extractHTMLText,
 	hasAdjacentHTMLText,
 	measureHTMLDepth,
@@ -32,7 +34,7 @@ describe('parseDocument recovery table', () => {
 		])
 	})
 
-	it('void element start tags have empty children and stray closes are discarded', () => {
+	it('leaves void element start tags empty and discards stray closes', () => {
 		const document = parseDocument('<p>a<br>b</br>c<img src=x></p>')
 		const paragraph = document.children[0]
 		if (paragraph?.category !== 'element') throw new Error('expected paragraph')
@@ -60,7 +62,7 @@ describe('parseDocument recovery table', () => {
 		expect(hasAdjacentHTMLText(document)).toBe(false)
 	})
 
-	it('script and style bodies are one verbatim text child with no nested tag scan', () => {
+	it('parses script and style bodies as one verbatim text child without scanning nested tags', () => {
 		const document = parseDocument(
 			'<script>if (a < b) &amp;<style>x</style></SCRIPT><style><b>&copy;</b></style>',
 		)
@@ -80,7 +82,7 @@ describe('parseDocument recovery table', () => {
 		])
 	})
 
-	it('title and textarea bodies are one entity-decoded literal text child', () => {
+	it('decodes entity references into one literal text child inside title and textarea bodies', () => {
 		expect(parseDocument('<title>&lt;b&gt;&amp;</TITLE><textarea>&copy;</textarea>')).toEqual({
 			category: 'document',
 			children: [
@@ -100,7 +102,7 @@ describe('parseDocument recovery table', () => {
 		})
 	})
 
-	it('new li, dt, dd, option, optgroup, rt, and rp tags imply configured closes', () => {
+	it('closes implied open tags when new li, dt, dd, option, optgroup, rt, and rp tags start', () => {
 		const cases = [
 			'<ul><li>a<li>b</ul>',
 			'<dl><dt>a<dd>b<dt>c</dl>',
@@ -117,7 +119,7 @@ describe('parseDocument recovery table', () => {
 		expect(list.children.filter((node) => node.category === 'element')).toHaveLength(2)
 	})
 
-	it('a block start closes an open p and table row/cell starts imply configured closes', () => {
+	it('closes open p tags on block starts and implies configured closes for table row and cell starts', () => {
 		const document = parseDocument('<p>one<div>two</div><table><tr><td>x<td>y<tr><th>z</table>')
 		expect(
 			document.children.map((node) => (node.category === 'element' ? node.name : 'text')),
@@ -216,7 +218,7 @@ describe('parseDocument recovery table', () => {
 		)
 	})
 
-	it('a mis-nested close closes the nearest match and implicitly closes spanned elements', () => {
+	it('closes the nearest matching tag and implicitly closes spanned elements on mis-nested closes', () => {
 		const document = parseDocument('<b><i>x</b>y</i>')
 		expect(document.children).toEqual([
 			{
@@ -236,13 +238,13 @@ describe('parseDocument recovery table', () => {
 		])
 	})
 
-	it('a stray close with no match is discarded', () => {
+	it('discards a stray close tag with no open match', () => {
 		expect(parseDocument('</p>kept</unknown>').children).toEqual([
 			{ category: 'text', value: 'kept' },
 		])
 	})
 
-	it('unknown and custom elements are ordinary elements with children', () => {
+	it('parses unknown and custom elements as ordinary elements with children', () => {
 		expect(parseDocument('<my-widget data-x=1>hello</my-widget>').children[0]).toEqual({
 			category: 'element',
 			name: 'my-widget',
@@ -251,7 +253,7 @@ describe('parseDocument recovery table', () => {
 		})
 	})
 
-	it('duplicate attributes are lowercased and first-wins', () => {
+	it('lowercases attribute names and keeps first values for duplicates', () => {
 		const element = parseDocument('<DIV ID=first id=second CLASS="x">x</DIV>').children[0]
 		if (element?.category !== 'element') throw new Error('expected element')
 		expect(element.name).toBe('div')
@@ -261,7 +263,7 @@ describe('parseDocument recovery table', () => {
 		])
 	})
 
-	it('malformed and unterminated attributes recover without trusting later markup', () => {
+	it('recovers from malformed and unterminated attributes without trusting later markup', () => {
 		const document = parseDocument('<div disabled title="oops><p>safe</p>')
 		const div = document.children[0]
 		if (div?.category !== 'element') throw new Error('expected recovered element')
@@ -270,11 +272,11 @@ describe('parseDocument recovery table', () => {
 		expect(extractHTMLText(document)).toBe('safe')
 	})
 
-	it('a less-than sign not followed by a markup starter stays literal text', () => {
+	it('keeps a less-than sign not followed by a markup starter as literal text', () => {
 		expect(extractHTMLText(parseDocument('1 < 2 <<x'))).toBe('1 < 2 <')
 	})
 
-	it('processing instructions, non-doctype declarations, and CDATA become comments', () => {
+	it('parses processing instructions, non-doctype declarations, and CDATA as comments', () => {
 		expect(parseDocument('<?work?><!ENTITY x><![CDATA[a<b]]>').children).toEqual([
 			{ category: 'comment', value: 'work?' },
 			{ category: 'comment', value: 'ENTITY x' },
@@ -282,20 +284,20 @@ describe('parseDocument recovery table', () => {
 		])
 	})
 
-	it('an unterminated comment runs to the end of input', () => {
+	it('extends an unterminated comment to the end of input', () => {
 		expect(parseDocument('a<!--open').children).toEqual([
 			{ category: 'text', value: 'a' },
 			{ category: 'comment', value: 'open' },
 		])
 	})
 
-	it('an incomplete tag at EOF is dropped without losing preceding text', () => {
+	it('drops an incomplete tag at EOF without losing preceding text', () => {
 		const document = parseDocument('<div>kept<span')
 		expect(extractHTMLText(document)).toBe('kept')
 		expect(isHTMLDocument(document)).toBe(true)
 	})
 
-	it('depth beyond MAX_DEPTH degrades at the deepest allowed element and keeps text', () => {
+	it('degrades depth beyond MAX_DEPTH at the deepest allowed element while keeping text', () => {
 		const document = parseDocument(buildDeepHTMLInput(10_000, 'deep text'))
 		expect(measureHTMLDepth(document)).toBe(MAX_DEPTH)
 		expect(extractHTMLText(document)).toBe('deep text')
@@ -407,26 +409,27 @@ describe('parseDocument hostile corpus totality', () => {
 		'\0\r\r\n',
 	]
 
-	for (const source of cases) {
-		it(`never throws for ${JSON.stringify(source.slice(0, 32))}`, () => {
+	it.for(cases.map((source) => [JSON.stringify(source.slice(0, 32)), source] as const))(
+		'never throws for %s',
+		([, source]) => {
 			const outcome = attempt(() => parseDocument(source))
 			expect(outcome.success).toBe(true)
 			expect(outcome.success && isHTMLDocument(outcome.value)).toBe(true)
-		})
-	}
+		},
+	)
 
 	it('never emits adjacent text siblings across the hostile corpus', () => {
 		for (const source of cases) expect(hasAdjacentHTMLText(parseDocument(source))).toBe(false)
 	})
 
-	it('handles a 100,000-tag flood without throwing and returns a guard-valid document', () => {
+	it('survives a 100,000-tag flood without throwing and returns a guard-valid document', () => {
 		const source = '<div>'.repeat(100_000)
 		const outcome = attempt(() => parseDocument(source))
 		expect(outcome.success).toBe(true)
 		expect(outcome.success && isHTMLDocument(outcome.value)).toBe(true)
 	})
 
-	it('handles 100,000 stray close tags and retains following text', () => {
+	it('discards 100,000 stray close tags and retains following text', () => {
 		const document = parseDocument(`${'</div>'.repeat(100_000)}kept`)
 		expect(extractHTMLText(document)).toBe('kept')
 		expect(isHTMLDocument(document)).toBe(true)
@@ -445,48 +448,19 @@ describe('parseDocument hostile corpus totality', () => {
 
 describe('parseDocument parse and guard soundness', () => {
 	it('constructs representable comments throughout the representative roundtrip corpus', () => {
-		const violations: string[] = []
-		for (const document of buildHTMLRoundtripCorpus()) {
-			for (const node of walkNodes(document)) {
-				if (
-					node.category === 'comment' &&
-					(node.value.startsWith('>') ||
-						node.value.startsWith('->') ||
-						node.value.includes('-->') ||
-						node.value.includes('--!>'))
-				)
-					violations.push(node.value)
-			}
-		}
+		const violations = buildHTMLRoundtripCorpus().flatMap(collectUnsafeCommentValues)
 		expect(violations).toEqual([])
 	})
 
-	it('exhaustively preserves 57,812 unique bounded comment-token sources', () => {
+	it('preserves all 57,812 unique bounded comment-token sources exhaustively', () => {
 		const sources = buildHTMLCommentEnumeration()
-		const invariantFailures: string[] = []
-		const roundtripFailures: string[] = []
-		for (const source of sources) {
-			const document = parseDocument(source)
-			for (const node of walkNodes(document)) {
-				if (
-					node.category === 'comment' &&
-					(node.value.startsWith('>') ||
-						node.value.startsWith('->') ||
-						node.value.includes('-->') ||
-						node.value.includes('--!>'))
-				) {
-					invariantFailures.push(`${source}: ${node.value}`)
-				}
-			}
-			const reparsed = parseDocument(renderHTML(document))
-			if (JSON.stringify(reparsed) !== JSON.stringify(document)) roundtripFailures.push(source)
-		}
+		const { invariantFailures, roundtripFailures } = auditCommentCorpus(sources)
 		expect(sources).toHaveLength(57_812)
 		expect(invariantFailures).toEqual([])
 		expect(roundtripFailures).toEqual([])
 	})
 
-	it('every representative parse result satisfies isHTMLDocument', () => {
+	it('returns a guard-valid document for every representative parse input', () => {
 		const sources = [
 			'plain',
 			'<!doctype html>',

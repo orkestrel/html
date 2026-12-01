@@ -1,5 +1,5 @@
 import type { CollectionMutation } from './setup.js'
-import type { HTMLDocument, HTMLNode } from '@src/core'
+import type { ElementNode, HTMLDocument, HTMLNode } from '@src/core'
 import { MAX_DEPTH } from '@src/core'
 import { describe, expect, it } from 'vitest'
 import WHATWG_ENTITIES from './src/core/fixtures/entities.json' with { type: 'json' }
@@ -26,9 +26,13 @@ import {
 	buildShadowedHTMLAllowlist,
 	buildSharedHTMLPreDocument,
 	buildURLSafetyCorpus,
+	collectContiguousGroups,
+	collectDocumentCategories,
+	countReachableHTMLNodes,
 	extractHTMLText,
 	hasAdjacentHTMLText,
 	measureHTMLDepth,
+	readHostileAllowlistOutcome,
 	restoreCollectionMutation,
 	returnHTMLNonIterator,
 	throwHostileHTMLAccess,
@@ -52,10 +56,9 @@ import {
 
 describe('setup - WHATWG entity table', () => {
 	it('exposes every semicolon-terminated fixture name bare and excludes the rest', () => {
-		const expected: string[] = []
-		for (const name of Object.keys(WHATWG_ENTITIES)) {
-			if (/^&[^&;]+;$/.test(name)) expected.push(name.slice(1, -1))
-		}
+		const expected = Object.keys(WHATWG_ENTITIES)
+			.filter((name) => /^&[^&;]+;$/.test(name))
+			.map((name) => name.slice(1, -1))
 		expect(Object.keys(WHATWG_NAMED_ENTITIES).sort()).toEqual(expected.sort())
 		// `&amp` sits in the fixture beside `&amp;`; unfiltered it would arrive as `am`.
 		expect(Object.hasOwn(WHATWG_NAMED_ENTITIES, 'amp')).toBe(true)
@@ -67,10 +70,9 @@ describe('setup - WHATWG entity table', () => {
 		for (const [name, entry] of Object.entries(WHATWG_ENTITIES)) {
 			fixture.set(name, entry.characters)
 		}
-		const mismatched: Array<{ readonly name: string; readonly value: string }> = []
-		for (const [name, value] of Object.entries(WHATWG_NAMED_ENTITIES)) {
-			if (fixture.get(`&${name};`) !== value) mismatched.push({ name, value })
-		}
+		const mismatched = Object.entries(WHATWG_NAMED_ENTITIES)
+			.filter(([name, value]) => fixture.get(`&${name};`) !== value)
+			.map(([name, value]) => ({ name, value }))
 		expect(mismatched).toEqual([])
 		// Values written from the WHATWG reference, so a codepoint-array table cannot pass.
 		expect(WHATWG_NAMED_ENTITIES.amp).toBe('&')
@@ -130,7 +132,6 @@ describe('setup - collection mutation', () => {
 describe('setup - HTML source builders', () => {
 	it('carries every region the distiller prunes in one page', () => {
 		const page = buildHTMLPageInput()
-		const missing: string[] = []
 		const regions = [
 			'<!DOCTYPE html>',
 			'<script>track()</script>',
@@ -143,7 +144,7 @@ describe('setup - HTML source builders', () => {
 			'<footer>',
 			'<main><article>',
 		]
-		for (const region of regions) if (!page.includes(region)) missing.push(region)
+		const missing = regions.filter((region) => !page.includes(region))
 		expect(missing).toEqual([])
 	})
 
@@ -197,19 +198,16 @@ describe('setup - HTML source builders', () => {
 
 	it('parses every roundtrip source into a document spanning the recovery families', () => {
 		const corpus = buildHTMLRoundtripCorpus()
-		const categories = new Set<string>()
-		const empty = corpus.filter((document) => document.children.length === 0).length
 		for (const document of corpus) {
 			expect(document.category).toBe('document')
-			const pending: HTMLNode[] = [...document.children]
-			while (pending.length > 0) {
-				const node = pending.pop()
-				if (node === undefined) continue
-				categories.add(node.category)
-				if (node.category === 'element') pending.push(...node.children)
-			}
 		}
-		expect([...categories].sort()).toEqual(['comment', 'doctype', 'element', 'text'])
+		expect([...collectDocumentCategories(corpus)]).toEqual([
+			'comment',
+			'doctype',
+			'element',
+			'text',
+		])
+		const empty = corpus.filter((document) => document.children.length === 0).length
 		// The empty source and the depth-saturating source are the boundaries the roundtrip
 		// laws need, so a corpus that lost either would stop covering them.
 		expect(empty).toBe(1)
@@ -223,25 +221,24 @@ describe('setup - adversarial corpora', () => {
 		// uppercase token could never match and its absence assertion would pass vacuously.
 		const corpus = buildHTMLSanitizerCorpus()
 		expect(corpus.length).toBeGreaterThan(0)
-		const unmatchable: Array<{ readonly name: string; readonly token: string }> = []
-		const tokenless: string[] = []
-		for (const threat of corpus) {
-			if (threat.ast.length === 0 || threat.html.length === 0) tokenless.push(threat.name)
-			for (const token of [...threat.ast, ...threat.html]) {
-				if (token !== token.toLowerCase()) unmatchable.push({ name: threat.name, token })
-			}
-			if (threat.source.length === 0) tokenless.push(threat.name)
-		}
+		const unmatchable = corpus.flatMap((threat) =>
+			[...threat.ast, ...threat.html]
+				.filter((token) => token !== token.toLowerCase())
+				.map((token) => ({ name: threat.name, token })),
+		)
+		const tokenless = corpus
+			.filter(
+				(threat) =>
+					threat.ast.length === 0 || threat.html.length === 0 || threat.source.length === 0,
+			)
+			.map((threat) => threat.name)
 		expect(unmatchable).toEqual([])
 		expect(tokenless).toEqual([])
 	})
 
 	it('inventories the sanitizer corpus by contiguous family under unique names', () => {
 		const corpus = buildHTMLSanitizerCorpus()
-		const families: string[] = []
-		for (const threat of corpus) {
-			if (families.at(-1) !== threat.group) families.push(threat.group)
-		}
+		const families = collectContiguousGroups(corpus)
 		expect(families).toEqual(['attributes', 'urls', 'elements', 'recovery', 'text'])
 		const names = corpus.map((threat) => `${threat.group}/${threat.name}`)
 		expect(new Set(names).size).toBe(names.length)
@@ -252,8 +249,7 @@ describe('setup - adversarial corpora', () => {
 		// against URL_SAFETY_GROUPS, so a family reappearing after another begins would leave
 		// that comparison reporting an order the corpus does not have.
 		const corpus = buildURLSafetyCorpus()
-		const blocks: string[] = []
-		for (const threat of corpus) if (blocks.at(-1) !== threat.group) blocks.push(threat.group)
+		const blocks = collectContiguousGroups(corpus)
 		expect(blocks).toEqual([...new Set(blocks)])
 		const names = corpus.map((threat) => `${threat.group}/${threat.name}`)
 		expect(new Set(names).size).toBe(names.length)
@@ -274,28 +270,29 @@ describe('setup - adversarial corpora', () => {
 	})
 
 	it('declares a retained value on every kept vector and none on a refused one', () => {
-		const missing: string[] = []
-		const retained: string[] = []
-		for (const threat of buildURLSafetyCorpus()) {
-			if (threat.group === 'kept' || threat.group === 'escaping') {
-				if (threat.value === undefined) missing.push(threat.name)
-			}
-			if (threat.group === 'controls' || threat.group === 'schemes') {
-				if (threat.value !== undefined) retained.push(threat.name)
-			}
-		}
+		const corpus = buildURLSafetyCorpus()
+		const missing = corpus
+			.filter(
+				(threat) =>
+					(threat.group === 'kept' || threat.group === 'escaping') && threat.value === undefined,
+			)
+			.map((threat) => threat.name)
+		const retained = corpus
+			.filter(
+				(threat) =>
+					(threat.group === 'controls' || threat.group === 'schemes') && threat.value !== undefined,
+			)
+			.map((threat) => threat.name)
 		expect(missing).toEqual([])
 		expect(retained).toEqual([])
 	})
 
 	it('obfuscates every entity URL and retains only the decoded allowed scheme', () => {
 		const corpus = buildHTMLEntityURLCorpus()
-		const plain: string[] = []
-		const kept: string[] = []
-		for (const threat of corpus) {
-			if (!threat.source.includes('&')) plain.push(threat.name)
-			if (threat.value !== undefined) kept.push(threat.name)
-		}
+		const plain = corpus
+			.filter((threat) => !threat.source.includes('&'))
+			.map((threat) => threat.name)
+		const kept = corpus.filter((threat) => threat.value !== undefined).map((threat) => threat.name)
 		expect(plain).toEqual([])
 		expect(kept).toEqual(['allowed named HTTPS'])
 		const allowed = corpus.find((threat) => threat.value !== undefined)
@@ -354,17 +351,7 @@ describe('setup - hostile test values', () => {
 	})
 
 	it('fails each hostile allowlist at its own collection seam', () => {
-		const outcomes: string[] = []
-		for (const allowlist of buildHostileHTMLAllowlists()) {
-			try {
-				const members = [...allowlist]
-				outcomes.push(`iterated ${members.length}`)
-			} catch (error) {
-				if (error instanceof TypeError) outcomes.push('TypeError')
-				else if (error instanceof Error) outcomes.push(error.message)
-				else outcomes.push('unknown')
-			}
-		}
+		const outcomes = buildHostileHTMLAllowlists().map(readHostileAllowlistOutcome)
 		// A throwing iterator, a proxy trapping every read, and an iterator returning a
 		// non-object - the malformed one fails the protocol rather than the access.
 		expect(outcomes).toEqual(['hostile option access', 'hostile option access', 'TypeError'])
@@ -426,30 +413,20 @@ describe('setup - graph builders', () => {
 		const document = buildDiamondHTMLDocument(depth)
 		const root = document.children.at(0)
 		expect(root?.category === 'element' && root.children[0] === root.children[1]).toBe(true)
-		const visited = new Set<HTMLNode>()
-		const pending: HTMLNode[] = [...document.children]
-		while (pending.length > 0) {
-			const node = pending.pop()
-			if (node === undefined || visited.has(node)) continue
-			visited.add(node)
-			if (node.category === 'element') pending.push(...node.children)
-		}
+		const reachableCount = countReachableHTMLNodes(document)
 		// One `span` per layer plus the single text leaf, however many paths reach it.
-		expect(visited.size).toBe(depth + 1)
+		expect(reachableCount).toBe(depth + 1)
 		expect(measureHTMLDepth(document)).toBe(depth)
 	})
 
 	it('gives every pre element the same comment-bearing child', () => {
 		const count = 4
 		const document = buildSharedHTMLPreDocument(count)
-		const names: string[] = []
-		const children = new Set<HTMLNode>()
-		for (const child of document.children) {
-			if (child.category !== 'element') continue
-			names.push(child.name)
-			const only = child.children.at(0)
-			if (only !== undefined) children.add(only)
-		}
+		const elements = document.children.filter(
+			(child): child is ElementNode => child.category === 'element',
+		)
+		const names = elements.map((child) => child.name)
+		const children = new Set<HTMLNode>(elements.flatMap((child) => child.children.slice(0, 1)))
 		expect(names).toEqual(['pre', 'pre', 'pre', 'pre'])
 		expect(children.size).toBe(1)
 		const shared = [...children].at(0)

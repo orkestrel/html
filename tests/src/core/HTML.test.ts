@@ -38,6 +38,8 @@ import {
 	buildHostileHTMLAllowlists,
 	buildShadowedHTMLAllowlist,
 	hasAdjacentHTMLText,
+	mutateHTMLPolicyCollections,
+	restoreHTMLPolicyCollections,
 	throwHostileHTMLAccess,
 } from '../../setup.js'
 
@@ -668,31 +670,8 @@ describe('HTML - sanitize floor', () => {
 	})
 
 	it('keeps the sanitizer floor after consumers attempt to mutate exported policy collections', () => {
-		const deleteUnsafe = Reflect.get(UNSAFE_ELEMENTS, 'delete')
-		const deleteURL = Reflect.get(URL_ATTRIBUTES, 'delete')
-		const addElement = Reflect.get(SAFE_ELEMENTS, 'add')
-		const addScheme = Reflect.get(SAFE_URL_SCHEMES, 'add')
 		try {
-			if (typeof deleteUnsafe === 'function') {
-				Reflect.apply(deleteUnsafe, UNSAFE_ELEMENTS, ['script'])
-			} else {
-				const index = Reflect.apply(Array.prototype.indexOf, UNSAFE_ELEMENTS, ['script'])
-				if (typeof index === 'number' && index >= 0) {
-					Reflect.deleteProperty(UNSAFE_ELEMENTS, String(index))
-				}
-			}
-			if (typeof deleteURL === 'function') {
-				Reflect.apply(deleteURL, URL_ATTRIBUTES, ['href'])
-			} else {
-				const index = Reflect.apply(Array.prototype.indexOf, URL_ATTRIBUTES, ['href'])
-				if (typeof index === 'number' && index >= 0) {
-					Reflect.deleteProperty(URL_ATTRIBUTES, String(index))
-				}
-			}
-			if (typeof addElement === 'function') Reflect.apply(addElement, SAFE_ELEMENTS, ['script'])
-			if (typeof addScheme === 'function') {
-				Reflect.apply(addScheme, SAFE_URL_SCHEMES, ['javascript'])
-			}
+			mutateHTMLPolicyCollections()
 			const page = new HTML(
 				'<script>alert(1)</script><p onclick="run()">text</p>' +
 					'<a href="javascript:alert(2)">link</a>',
@@ -701,18 +680,7 @@ describe('HTML - sanitize floor', () => {
 			expect(Object.isFrozen(URL_ATTRIBUTES)).toBe(true)
 			expect(renderHTML(page.sanitize().document)).toBe('<p>text</p><a>link</a>')
 		} finally {
-			const addUnsafe = Reflect.get(UNSAFE_ELEMENTS, 'add')
-			const addURL = Reflect.get(URL_ATTRIBUTES, 'add')
-			const deleteElement = Reflect.get(SAFE_ELEMENTS, 'delete')
-			const deleteScheme = Reflect.get(SAFE_URL_SCHEMES, 'delete')
-			if (typeof addUnsafe === 'function') Reflect.apply(addUnsafe, UNSAFE_ELEMENTS, ['script'])
-			if (typeof addURL === 'function') Reflect.apply(addURL, URL_ATTRIBUTES, ['href'])
-			if (typeof deleteElement === 'function') {
-				Reflect.apply(deleteElement, SAFE_ELEMENTS, ['script'])
-			}
-			if (typeof deleteScheme === 'function') {
-				Reflect.apply(deleteScheme, SAFE_URL_SCHEMES, ['javascript'])
-			}
+			restoreHTMLPolicyCollections()
 		}
 	})
 
@@ -1114,7 +1082,7 @@ describe('HTML - distill', () => {
 		expect(renderHTML(page.distill().document)).toBe('<strong>x</strong>')
 	})
 
-	it('does not broaden wrapper collapse beyond attribute-free same-name single children', () => {
+	it('never broadens wrapper collapse beyond attribute-free same-name single children', () => {
 		const page = new HTML(
 			'<main><strong class="outer"><strong>x</strong></strong>' +
 				'<strong><em>y</em></strong></main>',
