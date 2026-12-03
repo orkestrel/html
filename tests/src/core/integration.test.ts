@@ -35,7 +35,7 @@ const STREAM_GUARDS = [{ surface: 'stream' }]
 
 describe('integration — html decision and transition matrix', () => {
 	it('passes structural and static conflict scans across ruled and today views', () => {
-		expect(HTML_MATRIX.rows).toHaveLength(27)
+		expect(HTML_MATRIX.rows).toHaveLength(33)
 		expect(HTML_MATRIX.findings).toEqual([])
 		expect(scanMatrix(HTML_MATRIX)).toEqual([])
 		expect(scanMatrixConflicts(HTML_MATRIX.rows, 'ruled')).toEqual([])

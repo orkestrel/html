@@ -531,6 +531,28 @@ await new GuideCommand({
 			).toBe(5)
 		})
 
+		it('answers the sanitize floor and distill pass examples with the values they claim', () => {
+			const weekly = createHTML(
+				'<html><head><title>Weekly</title></head><body><p>B</p></body></html>',
+			)
+			expect(renderHTML(weekly.sanitize().document)).toBe('<p>B</p>')
+			expect(renderHTML(weekly.sanitize({ elements: [...SAFE_ELEMENTS, 'title'] }).document)).toBe(
+				'<title>Weekly</title><p>B</p>',
+			)
+			expect(sanitizeURL('javascript&\tcolon;alert(1)', SAFE_URL_SCHEMES)).toBe('')
+			expect(renderHTML(createHTML('<div>one</div><div>two</div>').distill().document)).toBe(
+				' one two ',
+			)
+			expect(renderHTML(createHTML('<pre>a   <b>b   c</b></pre>').distill().document)).toBe(
+				'<pre>a   <b>b   c</b></pre>',
+			)
+			expect(
+				renderHTML(
+					createHTML('<a href="#top">top</a>').distill({ base: 'javascript:alert(1)' }).document,
+				),
+			).toBe('<a href="#top">top</a>')
+		})
+
 		it('answers the README usage and start-tag fences with the values they claim', () => {
 			const page = createHTML(
 				'<nav>Menu</nav><main><h1>Title</h1><p>Read the <a href="/b">guide</a>.</p></main>',
@@ -661,6 +683,11 @@ await new GuideCommand({
 				'The element at nesting level `MAX_DEPTH`, the deepest level the parser builds, keeps no children, so a region the parser flattened into text there is dropped rather than kept as prose.',
 				'A document or element reached a second time, through a cycle or a second parent, is refused; a text, comment, or doctype leaf can sit at several positions.',
 				'Reduces an HTML node bottom-up over an iterative post-order walk, the one spine every tree pass folds on.',
+				'`<html><head><title>Weekly</title></head><body><p>B</p></body></html>` sanitizes to `<p>B</p>`, not `Weekly<p>B</p>`. An allowlist that names `title` keeps it, and the result reads `<title>Weekly</title><p>B</p>`.',
+				'and neither is `javascript&\\tcolon;`, whose tab hides the reference from the first decode and is gone before the second.',
+				"so `<div>one</div><div>two</div>` renders as `' one two '`, never `'onetwo'`",
+				'so `<pre>a   <b>b   c</b></pre>` keeps every space, inside the `b` too.',
+				'`<a href="#top">` distilled against the base `javascript:alert(1)` keeps `#top`.',
 			]
 			expect(claims.filter((claim) => !guideText.includes(claim))).toEqual([])
 		})

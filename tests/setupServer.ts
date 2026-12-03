@@ -16,6 +16,7 @@ export const HTML_SANITIZE_NODES: readonly string[] = Object.freeze([
 	'comment',
 	'doctype',
 	'unsafeElement',
+	'metadataElement',
 	'disallowedElement',
 	'voidElement',
 	'safeElement',
@@ -31,8 +32,12 @@ export const HTML_DISTILL_REGIONS: readonly string[] = Object.freeze([
 	'ambiguousRegions',
 	'duplicateWrapper',
 	'emptyElement',
+	'emptyCell',
+	'unwrappedBlock',
 	'preformatted',
+	'inlinePreformatted',
 	'linkWithBase',
+	'refusedBase',
 	'hostileOption',
 ])
 
@@ -69,11 +74,16 @@ const RENDERED_OUTCOMES: Readonly<Record<string, string>> = Object.freeze({
 	'<p>keep</p>': 'keepParagraph',
 	'<p>focus</p>': 'focusParagraph',
 	'<p>story</p>': 'storyParagraph',
-	'<p>a</p><p>b</p>': 'twoParagraphs',
+	' <p>a</p> <p>b</p> ': 'twoParagraphs',
 	'<strong> lead </strong>': 'collapsedStrong',
 	'<p>keep<br></p>': 'keepBrParagraph',
 	'<pre><code>line1\n  line2</code></pre>': 'verbatimPreCode',
 	'<a href="https://example.test/docs/guide">doc</a>': 'resolvedAnchor',
+	'<title>Weekly</title><p>body</p>': 'titledBody',
+	'<pre>a   <b>b   c</b></pre>': 'verbatimPreBold',
+	'<table><tr><td></td><th></th><td>x</td></tr></table>': 'emptyCellRow',
+	' one two ': 'paddedWords',
+	'<a href="guide">doc</a>': 'relativeAnchor',
 })
 
 function formatRenderedOutput(document: ReturnType<typeof createHTML>['document']): string {
@@ -154,6 +164,39 @@ function collectSanitizeCases(): readonly MatrixCase[] {
 						attributes: ['onclick'],
 						schemes: ['javascript'],
 					}).document,
+				),
+			},
+		},
+		{
+			label: 'sanitize/unsafeElement/widened/xmp',
+			subject: { surface: 'sanitize', node: 'unsafeElement', allowlist: 'widened' },
+			observed: {
+				disposition: 'dropped',
+				rendered: formatRenderedOutput(
+					createHTML('<xmp><a title="</xmp><img src=x onerror=alert(1)>">r</a></xmp>').sanitize({
+						elements: ['xmp', 'a', 'img'],
+					}).document,
+				),
+			},
+		},
+		{
+			label: 'sanitize/metadataElement/default',
+			subject: { surface: 'sanitize', node: 'metadataElement', allowlist: 'default' },
+			observed: {
+				disposition: 'dropped',
+				rendered: formatRenderedOutput(
+					createHTML('<title>Weekly</title><p>body</p>').sanitize().document,
+				),
+			},
+		},
+		{
+			label: 'sanitize/metadataElement/widened',
+			subject: { surface: 'sanitize', node: 'metadataElement', allowlist: 'widened' },
+			observed: {
+				disposition: 'retained',
+				rendered: formatRenderedOutput(
+					createHTML('<title>Weekly</title><p>body</p>').sanitize({ elements: ['title', 'p'] })
+						.document,
 				),
 			},
 		},
@@ -327,6 +370,46 @@ function collectDistillCases(): readonly MatrixCase[] {
 				disposition: 'literalKept',
 				rendered: formatRenderedOutput(
 					createHTML('<pre><code>line1\n  line2</code></pre>').distill().document,
+				),
+			},
+		},
+		{
+			label: 'distill/inlinePreformatted',
+			subject: { surface: 'distill', region: 'inlinePreformatted' },
+			observed: {
+				disposition: 'literalKept',
+				rendered: formatRenderedOutput(
+					createHTML('<pre>a   <b>b   c</b></pre>').distill().document,
+				),
+			},
+		},
+		{
+			label: 'distill/emptyCell',
+			subject: { surface: 'distill', region: 'emptyCell' },
+			observed: {
+				disposition: 'retained',
+				rendered: formatRenderedOutput(
+					createHTML('<table><tr><td></td><th></th><td>x</td></tr></table>').distill().document,
+				),
+			},
+		},
+		{
+			label: 'distill/unwrappedBlock',
+			subject: { surface: 'distill', region: 'unwrappedBlock' },
+			observed: {
+				disposition: 'padded',
+				rendered: formatRenderedOutput(
+					createHTML('<div>one</div><div>two</div>').distill().document,
+				),
+			},
+		},
+		{
+			label: 'distill/refusedBase',
+			subject: { surface: 'distill', region: 'refusedBase' },
+			observed: {
+				disposition: 'retained',
+				rendered: formatRenderedOutput(
+					createHTML('<a href="guide">doc</a>').distill({ base: 'javascript:alert(1)' }).document,
 				),
 			},
 		},

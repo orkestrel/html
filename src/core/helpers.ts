@@ -838,15 +838,25 @@ export function encodeAttribute(value: string): string {
  * Decodes and inspects a URL against an explicit scheme allowlist and a fixed dangerous floor.
  *
  * @remarks
- * Entity decoding repeats to a small bounded fixpoint so a hand-built AST cannot defer a
- * dangerous scheme to a later serialize-reparse pass. Input that still changes after the
- * bound fails closed. This is the transform half of the URL floor {@link isSafeURL} shares,
- * and either shape of allowlist works: the frozen constant array, or the `ReadonlySet` a
- * caller passes through `HTMLSanitizeOptions`.
+ * Each pass decodes character references and then strips every code point up to U+0020 and
+ * from U+007F to U+009F, and the passes repeat until a pass changes nothing, at most 8 times,
+ * because a control can split a reference that the strip then joins. A value that a ninth
+ * pass would still change fails closed, so neither a hand-built AST nor a sanitized value
+ * can defer a dangerous scheme to a later pass. This is the transform half of the URL floor
+ * {@link isSafeURL} shares, and either shape of allowlist works: the frozen constant array,
+ * or the `ReadonlySet` a caller passes through `HTMLSanitizeOptions`.
  *
  * @param value - The source URL, possibly containing HTML entities or obfuscating controls
  * @param schemes - The allowed lowercase absolute schemes
  * @returns The decoded, control-free URL, or `''` when it is unsafe
+ *
+ * @example
+ * ```ts
+ * import { SAFE_URL_SCHEMES, sanitizeURL } from '@orkestrel/html'
+ *
+ * sanitizeURL('&am\tp;x', SAFE_URL_SCHEMES) // '&x'
+ * sanitizeURL('javascript&\tcolon;alert(1)', SAFE_URL_SCHEMES) // ''
+ * ```
  */
 export function sanitizeURL(
 	value: string,
@@ -854,19 +864,14 @@ export function sanitizeURL(
 ): string {
 	const outcome = attempt(() => {
 		const initial = { value, stable: false }
-		const passes = Array.from({ length: 8 }).reduce<typeof initial>((state) => {
+		// The ninth pass only confirms that the eighth settled the value.
+		const passes = Array.from({ length: 9 }).reduce<typeof initial>((state) => {
 			if (state.stable) return state
-			const decoded = decodeEntities(state.value)
-			return { value: decoded, stable: decoded === state.value }
+			const next = decodeEntities(state.value).replace(/[\p{Cc} ]+/gu, '')
+			return { value: next, stable: next === state.value }
 		}, initial)
-		if (!passes.stable && decodeEntities(passes.value) !== passes.value) return ''
-		const cleaned = Iterator.from(passes.value)
-			.filter((character) => {
-				const point = character.codePointAt(0)
-				return point !== undefined && point > 0x20 && !(point >= 0x7f && point <= 0x9f)
-			})
-			.toArray()
-			.join('')
+		if (!passes.stable) return ''
+		const cleaned = passes.value
 		const first = cleaned[0]
 		const second = cleaned[1]
 		if ((first === '/' || first === '\\') && (second === '/' || second === '\\')) return ''
@@ -955,13 +960,35 @@ export function attributeOf(node: ElementNode, name: string): string | undefined
  * always removed. An `align` value is narrowed to {@link TABLE_ALIGNMENTS} on
  * {@link TABLE_CELL_ELEMENTS}, and a {@link URL_ATTRIBUTES} value is passed through
  * {@link sanitizeURL}; either attribute is removed - not emptied - when its extra rule
- * fails. Names are ASCII-lowercased, a duplicate keeps its first occurrence, source order
- * is preserved, and a valueless attribute stays valueless.
+ * fails. Names fold through {@link lowercaseASCII}, so a non-ASCII letter stays as written
+ * and the name matches no allowlist entry; a duplicate keeps its first occurrence, source
+ * order is preserved, and a valueless attribute stays valueless. A name holding `:` is
+ * refused by its own rule, whatever the renderer can write.
  *
  * @param node - The element whose attributes are being filtered
  * @param attributes - The allowed lowercase attribute names
  * @param schemes - The allowed lowercase absolute URL schemes
  * @returns The attributes a sanitized element keeps, in source order
+ *
+ * @example
+ * ```ts
+ * import { SAFE_URL_SCHEMES, sanitizeAttributes } from '@orkestrel/html'
+ *
+ * sanitizeAttributes(
+ *   {
+ *     category: 'element',
+ *     name: 'a',
+ *     attributes: [
+ *       { name: 'HREF', value: '/next' },
+ *       { name: 'onclick', value: 'go()' },
+ *       { name: 'xlink:href', value: '/x' },
+ *     ],
+ *     children: [],
+ *   },
+ *   ['href', 'xlink:href'],
+ *   SAFE_URL_SCHEMES,
+ * ) // [{ name: 'href', value: '/next' }]
+ * ```
  */
 export function sanitizeAttributes(
 	node: ElementNode,
@@ -975,7 +1002,7 @@ export function sanitizeAttributes(
 		for (const [index, attribute] of Iterator.from(node.attributes).map(
 			(entry, position): readonly [number, HTMLAttribute] => [position, entry],
 		)) {
-			const name = attribute.name.toLowerCase()
+			const name = lowercaseASCII(attribute.name)
 			if (names.has(name)) continue
 			names.set(name, index)
 			if (

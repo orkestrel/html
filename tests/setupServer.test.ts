@@ -10,7 +10,7 @@ describe('html matrix verification helpers', () => {
 	it('collects distinct sanitize, distill, and stream cases for html', async () => {
 		const cases = await collectHTMLMatrixCases()
 
-		expect(cases).toHaveLength(28)
+		expect(cases).toHaveLength(34)
 	})
 
 	it('executes sequential HTMLStream transition scenarios against fresh contexts', async () => {

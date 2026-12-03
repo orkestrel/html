@@ -596,9 +596,19 @@ export const URL_ATTRIBUTES: readonly string[] = Object.freeze([
  * @remarks
  * Unwrapping is what makes these dangerous - the body of a `script`, `style`, `template`, or
  * `noscript` is text that becomes live markup the moment its wrapper disappears - so the
- * content goes with the element. Foreign content (`svg`, `math`) is here because this AST
- * has no namespaces to police, and the form and metadata elements are here because they act
- * rather than describe.
+ * content goes with the element. A browser reads the body of `noembed`, `noframes`, `xmp`,
+ * and `plaintext` as raw text, so a written body that looks like an attribute value can
+ * close the element and open a live one; each goes whole too. Foreign content (`svg`,
+ * `math`) is here because this AST has no namespaces to police, and the form and metadata
+ * elements are here because they act rather than describe.
+ *
+ * @example
+ * ```ts
+ * import { HTML, renderHTML } from '@orkestrel/html'
+ *
+ * const page = new HTML('<xmp><a title="</xmp><img src=x onerror=alert(1)>">r</a></xmp>')
+ * renderHTML(page.sanitize({ elements: ['xmp', 'a', 'img'] }).document) // ''
+ * ```
  */
 export const UNSAFE_ELEMENTS: readonly string[] = Object.freeze([
 	'applet',
@@ -614,15 +624,19 @@ export const UNSAFE_ELEMENTS: readonly string[] = Object.freeze([
 	'link',
 	'math',
 	'meta',
+	'noembed',
+	'noframes',
 	'noscript',
 	'object',
 	'option',
+	'plaintext',
 	'script',
 	'select',
 	'style',
 	'svg',
 	'template',
 	'textarea',
+	'xmp',
 ])
 
 /**

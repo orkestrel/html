@@ -7,11 +7,14 @@ import type {
 	HTMLSanitizeOptions,
 	TextNode,
 } from '@src/core'
+import { isDeepStrictEqual } from 'node:util'
 import {
+	BLOCK_ELEMENTS,
 	BOILERPLATE_ELEMENTS,
 	CONTENT_ELEMENTS,
 	HTML,
 	MAX_DEPTH,
+	METADATA_ELEMENTS,
 	SAFE_ATTRIBUTES,
 	SAFE_ELEMENTS,
 	SAFE_URL_SCHEMES,
@@ -29,18 +32,26 @@ import {
 import { describe, expect, expectTypeOf, it } from 'vitest'
 import { collectStream } from '@orkestrel/test'
 import {
+	buildCountedHTMLDocument,
 	buildDeepHTMLDocument,
 	buildEncodedHTMLSchemeCorpus,
+	buildHTMLCensusSources,
 	buildHTMLEntityURLCorpus,
+	buildHTMLImpliedSources,
 	buildHTMLPageInput,
 	buildHTMLRoundtripCorpus,
 	buildHTMLSanitizerCorpus,
 	buildHostileHTMLAllowlists,
 	buildShadowedHTMLAllowlist,
 	buildNestedHTMLSource,
+	distillBaselineHTML,
 	hasAdjacentHTMLText,
 	mutateHTMLPolicyCollections,
+	parseBaselineHandle,
+	readHTMLSpans,
 	restoreHTMLPolicyCollections,
+	sanitizeBaselineHTML,
+	TEST_SEED,
 	throwHostileHTMLAccess,
 } from '../../setup.js'
 
@@ -240,6 +251,99 @@ describe('HTML - span', () => {
 		const rebuilt = mapped.find((node) => node.category === 'text' && node.value === 'A')
 		if (rebuilt === undefined) throw new Error('expected the rebuilt node')
 		expect(mapped.span(rebuilt)).toEqual({ start: 3, end: 4 })
+	})
+})
+
+// P4. A derived handle records its lineage and resolves every node on its first `span` call.
+describe('HTML - lazy provenance', () => {
+	const sources = [
+		...buildHTMLSanitizerCorpus().map((threat): readonly [string, string] => [
+			`${threat.group}/${threat.name}`,
+			threat.source,
+		]),
+		...buildHTMLCensusSources(4000),
+		['page', buildHTMLPageInput()] as const,
+	]
+	const wide: HTMLDistillOptions = { elements: [...CONTENT_ELEMENTS, ...BLOCK_ELEMENTS, 'span'] }
+
+	it('answers every span as the bec4eac eager derivation does on sanitized handles', () => {
+		const changed = sources.flatMap(([name, source]) => {
+			const handle = new HTML(source).sanitize()
+			const oracle = sanitizeBaselineHTML(parseBaselineHandle(source))
+			if (!isDeepStrictEqual(handle.document, oracle.document)) return [name]
+			expect({ name, spans: readHTMLSpans(handle.document, (node) => handle.span(node)) }).toEqual({
+				name,
+				spans: readHTMLSpans(oracle.document, (node) => oracle.spans.get(node)),
+			})
+			return []
+		})
+		expect(changed).toEqual([
+			'urls/control splitting a character reference',
+			'urls/control splitting a scheme reference',
+			'elements/noembed body read as raw text',
+			'elements/noframes body read as raw text',
+			'elements/plaintext body read as raw text',
+			'elements/xmp body read as raw text',
+			'elements/title outside the allowlist',
+			'page',
+		])
+	})
+
+	it('answers every span as the bec4eac eager derivation does on distilled handles', () => {
+		const changed = sources.flatMap(([name, source]) =>
+			[undefined, wide].flatMap((options) => {
+				const handle = new HTML(source).distill(options)
+				const oracle = distillBaselineHTML(parseBaselineHandle(source), options)
+				const label = `${name}${options === undefined ? '' : ' (wide)'}`
+				if (!isDeepStrictEqual(handle.document, oracle.document)) return [label]
+				expect({
+					label,
+					spans: readHTMLSpans(handle.document, (node) => handle.span(node)),
+				}).toEqual({
+					label,
+					spans: readHTMLSpans(oracle.document, (node) => oracle.spans.get(node)),
+				})
+				return []
+			}),
+		)
+		// A wide allowlist unwraps no block, so only the default pass pads the article, page, and marquee inputs.
+		expect(changed).toEqual([
+			'urls/control splitting a character reference',
+			'urls/control splitting a character reference (wide)',
+			'urls/control splitting a scheme reference',
+			'urls/control splitting a scheme reference (wide)',
+			'elements/noembed body read as raw text',
+			'elements/noembed body read as raw text (wide)',
+			'elements/noframes body read as raw text',
+			'elements/noframes body read as raw text (wide)',
+			'elements/plaintext body read as raw text',
+			'elements/plaintext body read as raw text (wide)',
+			'elements/xmp body read as raw text',
+			'elements/xmp body read as raw text (wide)',
+			'elements/title outside the allowlist',
+			'elements/title outside the allowlist (wide)',
+			'recovery/unwrapped marquee exposing a block in a paragraph',
+			'article',
+			'page',
+		])
+	})
+
+	it('resolves no node until the first span call on a mapped, sanitized, or distilled handle', () => {
+		const reads = ['map', 'sanitize', 'distill'].map((pass) => {
+			const { document, reads: log } = buildCountedHTMLDocument('<p>alpha</p><p>beta</p>')
+			const page = new HTML(document)
+			const derived =
+				pass === 'map'
+					? page.map((node) => node)
+					: pass === 'sanitize'
+						? page.sanitize()
+						: page.distill()
+			const before = log.length
+			derived.span(derived.document)
+			return log.length - before
+		})
+		// One stage reads each of the two texts' categories twice; distill records five stages.
+		expect(reads).toEqual([4, 4, 20])
 	})
 })
 
@@ -794,6 +898,77 @@ describe('HTML - sanitize floor', () => {
 		const page = new HTML('<img alt="a portrait" src="/photo.png" width="4">')
 		expect(renderHTML(page.sanitize().document)).toBe('<img alt="a portrait" width="4">')
 	})
+
+	// D2. A browser reads these four bodies as raw text, so a quoted close tag ends the element.
+	it('removes noembed, noframes, plaintext, and xmp whole under an allowlist that names them', () => {
+		const outputs = ['noembed', 'noframes', 'plaintext', 'xmp'].map((name) => {
+			const source = `<${name}><a title="</${name}><img src=x onerror=alert(1)>">r</a></${name}>`
+			const elements = [...SAFE_ELEMENTS, name]
+			return renderHTML(new HTML(source).sanitize({ elements }).document)
+		})
+		expect(outputs).toEqual(['', '', '', ''])
+	})
+
+	// Q3. A metadata element carries no body content, so unwrapping it would invent body text.
+	it('removes a metadata element the allowlist does not name, children included', () => {
+		const page = new HTML('<html><head><title>Weekly</title></head><body><p>B</p></body></html>')
+		expect(renderHTML(page.sanitize().document)).toBe('<p>B</p>')
+		const elements = [...SAFE_ELEMENTS, 'title']
+		expect(renderHTML(page.sanitize({ elements }).document)).toBe('<title>Weekly</title><p>B</p>')
+		const outputs = METADATA_ELEMENTS.map((name) => {
+			const document: HTMLDocument = {
+				category: 'document',
+				children: [
+					{
+						category: 'element',
+						name,
+						attributes: [],
+						children: [{ category: 'text', value: 'Weekly' }],
+					},
+					{
+						category: 'element',
+						name: 'p',
+						attributes: [],
+						children: [{ category: 'text', value: 'B' }],
+					},
+				],
+			}
+			return renderHTML(new HTML(document).sanitize().document)
+		})
+		expect(outputs).toEqual(METADATA_ELEMENTS.map(() => '<p>B</p>'))
+	})
+
+	// D7. Only ASCII letters fold, so a Kelvin sign never matches the allowlisted `kind`.
+	it('folds attribute names through lowercaseASCII and refuses a colon under any allowlist', () => {
+		const document: HTMLDocument = {
+			category: 'document',
+			children: [
+				{
+					category: 'element',
+					name: 'p',
+					attributes: [
+						{ name: 'Kind', value: 'kelvin' },
+						{ name: 'xlink:title', value: 'colon' },
+						{ name: 'TITLE', value: 'ascii' },
+					],
+					children: [{ category: 'text', value: 'x' }],
+				},
+			],
+		}
+		const attributes = ['kind', 'xlink:title', 'title']
+		expect(renderHTML(new HTML(document).sanitize({ attributes }).document)).toBe(
+			'<p title="ascii">x</p>',
+		)
+	})
+
+	// D8. A control inside a character reference hides it from one decode pass but not the next.
+	it('settles a URL whose control splits a character reference in one sanitize', () => {
+		const once = new HTML(
+			'<a href="&am\tp;x">one</a><a href="javascript&\tcolon;alert(1)">two</a>',
+		).sanitize().document
+		expect(renderHTML(once)).toBe('<a href="&amp;x">one</a><a>two</a>')
+		expect(new HTML(once).sanitize().document).toEqual(once)
+	})
 })
 
 describe('HTML - sanitize laws', () => {
@@ -806,12 +981,48 @@ describe('HTML - sanitize laws', () => {
 		expect(renderHTML(page.document)).toBe(before)
 	})
 
-	it('is a fixpoint, directly and through a reparse of its own output', () => {
-		for (const document of buildHTMLRoundtripCorpus()) {
+	// D9. Unwrapping can expose a block to an implied close, so the reparse law reads one reparse.
+	it('is a fixpoint on its own output, and the reparse of that output is a fixpoint of sanitize and of the roundtrip', () => {
+		const documents = [
+			...buildHTMLRoundtripCorpus(),
+			...buildHTMLImpliedSources(400, TEST_SEED).map((source) => parseDocument(source)),
+		]
+		const failures = documents.flatMap((document) => {
 			const once = new HTML(document).sanitize().document
-			expect(new HTML(once).sanitize().document).toEqual(once)
-			expect(new HTML(parseDocument(renderHTML(once))).sanitize().document).toEqual(once)
-		}
+			const reparsed = parseDocument(renderHTML(once))
+			const laws = [
+				isDeepStrictEqual(new HTML(once).sanitize().document, once),
+				isDeepStrictEqual(new HTML(reparsed).sanitize().document, reparsed),
+				isDeepStrictEqual(parseDocument(renderHTML(reparsed)), reparsed),
+			]
+			return laws.every(Boolean) ? [] : [{ source: renderHTML(document), laws }]
+		})
+		expect(documents.length).toBeGreaterThan(400)
+		expect(failures).toEqual([])
+	})
+
+	it('reparses the D9 inputs to a document sanitize and the roundtrip keep', () => {
+		const sources = [
+			'<p><marquee><div>x</div></marquee></p>',
+			'<ul><li>a<center><li>b</li></center></li></ul>',
+			'<p>a<html><p>b</p></html></p>',
+		]
+		const readings = sources.map((source) => {
+			const once = new HTML(source).sanitize().document
+			const reparsed = parseDocument(renderHTML(once))
+			return [
+				renderHTML(once),
+				renderHTML(reparsed),
+				isDeepStrictEqual(new HTML(once).sanitize().document, once),
+				isDeepStrictEqual(new HTML(reparsed).sanitize().document, reparsed),
+				isDeepStrictEqual(parseDocument(renderHTML(reparsed)), reparsed),
+			]
+		})
+		expect(readings).toEqual([
+			['<p><div>x</div></p>', '<p></p><div>x</div>', true, true, true],
+			['<ul><li>a<li>b</li></li></ul>', '<ul><li>a</li><li>b</li></ul>', true, true, true],
+			['<p>a<p>b</p></p>', '<p>a</p><p>b</p>', true, true, true],
+		])
 	})
 
 	it('keeps normalized cell alignment byte-identical through sanitize, render, and reparse', () => {
@@ -933,17 +1144,22 @@ describe('HTML - adversarial sanitizer corpus', () => {
 		}
 	})
 
-	it('keeps the full corpus at the sanitize and serialize-reparse fixpoints', () => {
+	it('keeps the full corpus at the sanitize fixpoint and its reparse at the sanitize and roundtrip fixpoints', () => {
 		for (const threat of buildHTMLSanitizerCorpus()) {
 			const once = new HTML(threat.source).sanitize().document
+			const reparsed = parseDocument(renderHTML(once))
 			expect({ name: threat.name, document: new HTML(once).sanitize().document }).toEqual({
 				name: threat.name,
 				document: once,
 			})
-			expect({
+			expect({ name: threat.name, document: new HTML(reparsed).sanitize().document }).toEqual({
 				name: threat.name,
-				document: new HTML(parseDocument(renderHTML(once))).sanitize().document,
-			}).toEqual({ name: threat.name, document: once })
+				document: reparsed,
+			})
+			expect({ name: threat.name, document: parseDocument(renderHTML(reparsed)) }).toEqual({
+				name: threat.name,
+				document: reparsed,
+			})
 		}
 	})
 
@@ -1025,8 +1241,8 @@ describe('HTML - distill', () => {
 	it('reduces a whole page to its article content', () => {
 		const page = new HTML(buildHTMLPageInput())
 		expect(renderHTML(page.distill().document)).toBe(
-			'<h1> Title here </h1><p>Body <b>bold</b> <a href="page">link</a></p>' +
-				'<pre><code class="language-ts">const x  =  1</code></pre>',
+			' <h1> Title here </h1> <p>Body <b>bold</b> <a href="page">link</a></p> ' +
+				'<pre><code class="language-ts">const x  =  1</code></pre> ',
 		)
 	})
 
@@ -1051,8 +1267,8 @@ describe('HTML - distill', () => {
 	it('drops the regions the boilerplate option names instead of the defaults', () => {
 		const page = new HTML('<section><p>chrome</p></section><nav><p>menu</p></nav>')
 		const boilerplate = new Set(['section'])
-		expect(renderHTML(page.distill({ boilerplate }).document)).toBe('<p>menu</p>')
-		expect(renderHTML(page.distill().document)).toBe('<p>chrome</p>')
+		expect(renderHTML(page.distill({ boilerplate }).document)).toBe(' <p>menu</p> ')
+		expect(renderHTML(page.distill().document)).toBe(' <p>chrome</p> ')
 	})
 
 	it('drops an author-hidden element even though sanitizing would erase the evidence', () => {
@@ -1069,13 +1285,13 @@ describe('HTML - distill', () => {
 
 	it('keeps the whole document when the region is absent or ambiguous', () => {
 		const page = new HTML('<main><p>one</p></main><main><p>two</p></main>')
-		expect(renderHTML(page.distill().document)).toBe('<p>one</p><p>two</p>')
+		expect(renderHTML(page.distill().document)).toBe(' <p>one</p> <p>two</p> ')
 	})
 
 	it('unwraps everything outside the content set and honors a narrower set', () => {
 		const page = new HTML('<main><p>a</p><ul><li>b</li></ul></main>')
 		expect(renderHTML(page.distill().document)).toBe('<p>a</p><ul><li>b</li></ul>')
-		expect(renderHTML(page.distill({ elements: new Set(['p']) }).document)).toBe('<p>a</p>b')
+		expect(renderHTML(page.distill({ elements: new Set(['p']) }).document)).toBe('<p>a</p> b ')
 	})
 
 	it('collapses an attribute-free element wrapping only its own kind', () => {
@@ -1144,6 +1360,49 @@ describe('HTML - distill', () => {
 
 	it('stays total over a hostile deep AST', () => {
 		expect(() => new HTML(buildDeepHTMLDocument(MAX_DEPTH + 200)).distill()).not.toThrow()
+	})
+
+	// D5. A base whose scheme sanitize refuses turns every relative URL into a refused one.
+	it('keeps the written URL where resolving against the base yields a refused scheme', () => {
+		const source = '<p><a href="#top">top</a> <a href="next.html">next</a></p>'
+		const bases = [
+			'javascript:alert(1)',
+			'data:text/html,hi',
+			'vbscript:x',
+			'file:///home/user/page.html',
+		]
+		const readings = bases.map((base) => {
+			const once = new HTML(source).distill({ base })
+			const twice = once.distill({ base })
+			return [renderHTML(once.document), isDeepStrictEqual(twice.document, once.document)]
+		})
+		expect(readings).toEqual(bases.map(() => [source, true]))
+	})
+
+	// D6. Literal text is decided by every `pre` or `code` ancestor, not by the direct parent.
+	it('keeps the whitespace of text beneath an inline element nested in pre or code', () => {
+		const sources = [
+			'<pre>a   <b>b   c</b>   <a href="/x">d   e</a></pre>',
+			'<p><code>x   <b>y   z</b></code></p>',
+		]
+		expect(sources.map((source) => renderHTML(new HTML(source).distill().document))).toEqual(
+			sources,
+		)
+	})
+
+	// Audit question 3. A block boundary separates words, so unwrapping it leaves a space.
+	it('pads an unwrapped block with one space at each edge, and sanitize adds none', () => {
+		const page = new HTML('<div>one</div><div>two</div><p>a<span>b</span>c</p>')
+		expect(renderHTML(page.distill().document)).toBe(' one two <p>abc</p>')
+		expect(renderHTML(page.sanitize({ elements: ['p'] }).document)).toBe('onetwo<p>abc</p>')
+	})
+
+	// Audit question 4. An empty cell holds a table column's position.
+	it('keeps an empty td or th', () => {
+		const page = new HTML('<table><tr><td></td><th></th><td>x</td></tr></table>')
+		expect(renderHTML(page.distill().document)).toBe(
+			'<table><tr><td></td><th></th><td>x</td></tr></table>',
+		)
 	})
 })
 

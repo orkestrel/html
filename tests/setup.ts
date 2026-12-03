@@ -4,6 +4,7 @@ import type {
 	HTMLAttribute,
 	HTMLAttributeValue,
 	HTMLDerivation,
+	HTMLDistillOptions,
 	HTMLDocument,
 	HTMLHandlerMap,
 	HTMLNode,
@@ -13,6 +14,7 @@ import type {
 	HTMLPruneHandler,
 	HTMLRawText,
 	HTMLRewriteHandler,
+	HTMLSanitizeOptions,
 	HTMLScan,
 	HTMLSpan,
 	HTMLStartTag,
@@ -23,28 +25,42 @@ import type {
 import type { MatrixCase } from '@orkestrel/test'
 import { attempt, isFiniteNumber, isInteger, seededRandom } from '@orkestrel/contract'
 import {
+	attributeOf,
 	BLOCK_ELEMENTS,
+	BOILERPLATE_ELEMENTS,
+	collapseText,
+	CONTENT_ELEMENTS,
+	decodeEntities,
 	encodeAttribute,
 	encodeText,
+	extractRegion,
 	findOpenPosition,
 	HTML_WHITESPACE,
 	IMPLIED_BARRIERS,
 	IMPLIED_CLOSERS,
+	isEmptyElement,
 	isHTMLCodePoint,
 	LITERAL_ELEMENTS,
 	MAX_DEPTH,
+	mergeText,
 	NAMED_ENTITIES,
 	parseDocument,
 	parseProvenance,
 	PREFORMATTED_ELEMENTS,
 	projectDepth,
+	pruneDocument,
 	RAW_ELEMENTS,
+	REGION_ELEMENTS,
 	renderHTML,
 	renderHTMLPart,
+	resolveAttributes,
 	resolveDerivations,
+	rewriteDocument,
+	SAFE_ATTRIBUTES,
 	SAFE_ELEMENTS,
 	SAFE_URL_SCHEMES,
 	scanComment,
+	TABLE_ALIGNMENTS,
 	TABLE_CELL_ELEMENTS,
 	UNSAFE_ELEMENTS,
 	URL_ATTRIBUTES,
@@ -425,6 +441,20 @@ export function buildHTMLSanitizerCorpus(): readonly HTMLSanitizerCase[] {
 		},
 		{
 			group: 'urls',
+			name: 'control splitting a character reference',
+			source: '<a href="&am\tp;x">link</a>',
+			ast: ['&amp;x'],
+			html: ['&amp;amp;'],
+		},
+		{
+			group: 'urls',
+			name: 'control splitting a scheme reference',
+			source: '<a href="javascript&\tcolon;alert(1)">link</a>',
+			ast: ['javascript'],
+			html: ['javascript'],
+		},
+		{
+			group: 'urls',
 			name: 'slash protocol-relative URL',
 			source: '<a href="//evil.test/path">link</a>',
 			ast: ['evil.test'],
@@ -514,6 +544,20 @@ export function buildHTMLSanitizerCorpus(): readonly HTMLSanitizerCase[] {
 			ast: ['"name":"form"', 'javascript:'],
 			html: ['<form', 'javascript:'],
 		},
+		...['noembed', 'noframes', 'plaintext', 'xmp'].map((name): HTMLSanitizerCase => ({
+			group: 'elements',
+			name: `${name} body read as raw text`,
+			source: `<${name}><a title="</${name}><img src=x onerror=alert(1)>">r</a></${name}><p>safe</p>`,
+			ast: [`"name":"${name}"`, 'onerror'],
+			html: [`<${name}`, 'onerror'],
+		})),
+		{
+			group: 'elements',
+			name: 'title outside the allowlist',
+			source: '<html><head><title>Weekly</title></head><body><p>B</p></body></html>',
+			ast: ['"name":"title"', 'weekly'],
+			html: ['<title', 'weekly'],
+		},
 		{
 			group: 'recovery',
 			name: 'raw close sequence in allowed text',
@@ -548,6 +592,27 @@ export function buildHTMLSanitizerCorpus(): readonly HTMLSanitizerCase[] {
 			source: '<ul><li>safe<script>bad</script><li>tail</ul>',
 			ast: ['"name":"script"', '"value":"bad"'],
 			html: ['<script', '>bad<'],
+		},
+		{
+			group: 'recovery',
+			name: 'unwrapped marquee exposing a block in a paragraph',
+			source: '<p><marquee><div>x</div></marquee></p>',
+			ast: ['"name":"marquee"'],
+			html: ['<marquee'],
+		},
+		{
+			group: 'recovery',
+			name: 'unwrapped center between list items',
+			source: '<ul><li>a<center><li>b</li></center></li></ul>',
+			ast: ['"name":"center"'],
+			html: ['<center'],
+		},
+		{
+			group: 'recovery',
+			name: 'nested html element in a paragraph',
+			source: '<p>a<html><p>b</p></html></p>',
+			ast: ['"name":"html"'],
+			html: ['<html'],
 		},
 		{
 			group: 'text',
@@ -1700,6 +1765,418 @@ export function extractBaselineRegion(
 		return [document, new Map()]
 	})
 	return outcome.success ? outcome.value : [document, new Map()]
+}
+
+// ── HTML engine oracle (bec4eac) ─────────────────────────────────────────────
+
+/** Lists the bec4eac `UNSAFE_ELEMENTS`, which lack `noembed`, `noframes`, `plaintext`, and `xmp`. */
+export const BASELINE_UNSAFE_ELEMENTS: readonly string[] = Object.freeze([
+	'applet',
+	'base',
+	'button',
+	'dialog',
+	'embed',
+	'form',
+	'frame',
+	'frameset',
+	'iframe',
+	'input',
+	'link',
+	'math',
+	'meta',
+	'noscript',
+	'object',
+	'option',
+	'script',
+	'select',
+	'style',
+	'svg',
+	'template',
+	'textarea',
+])
+
+/** Describes a bec4eac `HTML` handle: its document and the span it resolved for each node. */
+export interface HTMLBaselineHandle {
+	/** Holds the handle's document. */
+	readonly document: HTMLDocument
+	/** Holds the span of every node the handle resolved when it was derived. */
+	readonly spans: ReadonlyMap<HTMLNode, HTMLSpan>
+}
+
+/**
+ * Sanitizes a URL in the bec4eac form of `sanitizeURL`: a decode fixpoint, then one strip.
+ *
+ * @param value - The source URL
+ * @param schemes - The allowed lowercase absolute schemes
+ * @returns The bec4eac decoded, control-free URL, or `''`
+ */
+export function sanitizeBaselineURL(
+	value: string,
+	schemes: ReadonlySet<string> | readonly string[],
+): string {
+	const outcome = attempt(() => {
+		const initial = { value, stable: false }
+		const passes = Array.from({ length: 8 }).reduce<typeof initial>((state) => {
+			if (state.stable) return state
+			const decoded = decodeEntities(state.value)
+			return { value: decoded, stable: decoded === state.value }
+		}, initial)
+		if (!passes.stable && decodeEntities(passes.value) !== passes.value) return ''
+		const cleaned = Iterator.from(passes.value)
+			.filter((character) => {
+				const point = character.codePointAt(0)
+				return point !== undefined && point > 0x20 && !(point >= 0x7f && point <= 0x9f)
+			})
+			.toArray()
+			.join('')
+		const first = cleaned[0]
+		const second = cleaned[1]
+		if ((first === '/' || first === '\\') && (second === '/' || second === '\\')) return ''
+		const match = /^([A-Za-z][A-Za-z0-9+.-]*):/.exec(cleaned)
+		if (match === null) return cleaned
+		const scheme = (match[1] ?? '').toLowerCase()
+		const allowed = new Set(schemes).has(scheme)
+		const refused = ['javascript', 'data', 'vbscript', 'file'].includes(scheme)
+		return refused || !allowed ? '' : cleaned
+	})
+	return outcome.success ? outcome.value : ''
+}
+
+/**
+ * Filters attributes in the bec4eac form of `sanitizeAttributes`, which folds names with
+ * `toLowerCase`.
+ *
+ * @param node - The element whose attributes are filtered
+ * @param attributes - The allowed lowercase attribute names
+ * @param schemes - The allowed lowercase absolute URL schemes
+ * @returns The bec4eac kept attributes, in source order
+ */
+export function sanitizeBaselineAttributes(
+	node: ElementNode,
+	attributes: ReadonlySet<string>,
+	schemes: ReadonlySet<string>,
+): readonly HTMLAttribute[] {
+	const names = node.attributes.map((attribute) => attribute.name.toLowerCase())
+	return node.attributes.flatMap((attribute, index): readonly HTMLAttribute[] => {
+		const name = names[index] ?? ''
+		if (names.indexOf(name) !== index) return []
+		if (
+			name.length === 0 ||
+			/[\s"'/:<=>]/.test(name) ||
+			name.startsWith('on') ||
+			name === 'style' ||
+			name === 'srcdoc' ||
+			name === 'xmlns' ||
+			!attributes.has(name)
+		) {
+			return []
+		}
+		if (name === 'align') {
+			const value = attribute.value?.trim().toLowerCase()
+			return value !== undefined &&
+				TABLE_CELL_ELEMENTS.includes(node.name.toLowerCase()) &&
+				TABLE_ALIGNMENTS.includes(value)
+				? [{ name, value }]
+				: []
+		}
+		if (!URL_ATTRIBUTES.includes(name)) {
+			return [attribute.value === undefined ? { name } : { name, value: attribute.value }]
+		}
+		const url = sanitizeBaselineURL(attribute.value ?? '', schemes)
+		return url.length > 0 ? [{ name, value: url }] : []
+	})
+}
+
+/**
+ * Derives a handle in the bec4eac form of `HTML#derive`, resolving every node's span at once.
+ *
+ * @param parent - The handle the stage starts from
+ * @param document - The stage's document
+ * @param derivations - The stage's derivations
+ * @returns The derived handle with every span resolved
+ */
+export function deriveBaselineHandle(
+	parent: HTMLBaselineHandle,
+	document: HTMLDocument,
+	derivations: ReadonlyMap<HTMLNode, HTMLNode | undefined>,
+): HTMLBaselineHandle {
+	const spans = new Map<HTMLNode, HTMLSpan>()
+	for (const node of walkNodes(document)) {
+		const source = derivations.has(node) ? derivations.get(node) : node
+		const span = traceBaselineSpan(parent.spans, source, derivations, new Set())
+		if (span !== undefined) spans.set(node, span)
+	}
+	return { document, spans }
+}
+
+/**
+ * Traces one source in the bec4eac form of `HTML#traceSpan`.
+ *
+ * @param spans - The parent handle's spans
+ * @param source - The node to trace
+ * @param derivations - The stage's derivations
+ * @param visited - The sources the trace has read
+ * @returns The first span on the chain, or `undefined`
+ */
+export function traceBaselineSpan(
+	spans: ReadonlyMap<HTMLNode, HTMLSpan>,
+	source: HTMLNode | undefined,
+	derivations: ReadonlyMap<HTMLNode, HTMLNode | undefined>,
+	visited: Set<HTMLNode>,
+): HTMLSpan | undefined {
+	if (source === undefined || visited.has(source)) return undefined
+	visited.add(source)
+	return (
+		spans.get(source) ?? traceBaselineSpan(spans, derivations.get(source), derivations, visited)
+	)
+}
+
+/**
+ * Parses a source into a handle carrying its parse spans, the oracle's root.
+ *
+ * @param source - The HTML source
+ * @returns The handle
+ */
+export function parseBaselineHandle(source: string): HTMLBaselineHandle {
+	const [document, spans] = parseProvenance(source)
+	return { document, spans }
+}
+
+/**
+ * Sanitizes a handle in the bec4eac form of `HTML.sanitize`, the oracle U4's engines equal
+ * outside the D2, D7, D8, and Q3 inputs.
+ *
+ * @param handle - The handle to sanitize
+ * @param options - The sanitize allowlists and comment policy
+ * @returns The bec4eac sanitized handle
+ */
+export function sanitizeBaselineHTML(
+	handle: HTMLBaselineHandle,
+	options?: HTMLSanitizeOptions,
+): HTMLBaselineHandle {
+	const elements = new Set(options?.elements ?? SAFE_ELEMENTS)
+	const attributes = new Set(options?.attributes ?? SAFE_ATTRIBUTES)
+	const schemes = new Set(options?.schemes ?? SAFE_URL_SCHEMES)
+	const comments = options?.comments ?? false
+	const [document, derivations] = pruneDocument(handle.document, (node): readonly HTMLNode[] => {
+		if (node.category === 'document') {
+			return [{ category: 'document', children: mergeText(node.children) }]
+		}
+		if (node.category === 'comment') {
+			if (!comments) return []
+			const normalized = parseDocument(renderHTML(node)).children[0]
+			return normalized?.category === 'comment' ? [normalized] : []
+		}
+		if (node.category === 'doctype') {
+			const normalized = parseDocument(renderHTML(node)).children[0]
+			return normalized?.category === 'doctype' ? [normalized] : []
+		}
+		if (node.category !== 'element') return [node]
+		const name = node.name.toLowerCase()
+		if (BASELINE_UNSAFE_ELEMENTS.includes(name)) return []
+		if (!elements.has(name)) return node.children
+		return [
+			{
+				category: 'element',
+				name,
+				attributes: sanitizeBaselineAttributes(node, attributes, schemes),
+				children: VOID_ELEMENTS.includes(name) ? [] : mergeText(node.children),
+			},
+		]
+	})
+	return deriveBaselineHandle(handle, document, derivations)
+}
+
+/**
+ * Distills a handle in the bec4eac form of `HTML.distill`, the oracle U4's engines equal
+ * outside the D2, D5, D6, D7, D8, Q3, and audit question 3 and 4 inputs.
+ *
+ * @param handle - The handle to distill
+ * @param options - The base URL and the content and boilerplate element sets
+ * @returns The bec4eac distilled handle
+ */
+export function distillBaselineHTML(
+	handle: HTMLBaselineHandle,
+	options?: HTMLDistillOptions,
+): HTMLBaselineHandle {
+	const boilerplate = new Set(options?.boilerplate ?? BOILERPLATE_ELEMENTS)
+	const elements = new Set(options?.elements ?? CONTENT_ELEMENTS)
+	const base = options?.base
+	const [visibleDocument, visibleDerivations] = pruneDocument(
+		handle.document,
+		(node): readonly HTMLNode[] => {
+			if (node.category === 'document') {
+				return [{ category: 'document', children: mergeText(node.children) }]
+			}
+			if (node.category !== 'element') return [node]
+			if (boilerplate.has(node.name.toLowerCase())) return []
+			if (attributeOf(node, 'hidden') !== undefined) return []
+			if (attributeOf(node, 'aria-hidden')?.trim().toLowerCase() === 'true') return []
+			return [
+				{
+					category: 'element',
+					name: node.name,
+					attributes: node.attributes,
+					children: mergeText(node.children),
+				},
+			]
+		},
+	)
+	const clean = sanitizeBaselineHTML(
+		deriveBaselineHandle(handle, visibleDocument, visibleDerivations),
+	)
+	const [rootedDocument, regionDerivations] = extractRegion(clean.document, REGION_ELEMENTS)
+	const rooted = deriveBaselineHandle(clean, rootedDocument, regionDerivations)
+	const origins: HTMLOrigin[] = []
+	const [contentDocument, contentDerivations] = pruneDocument(
+		rooted.document,
+		(node): readonly HTMLNode[] => {
+			if (node.category === 'document') {
+				const [children, collapsed] = collapseText(mergeText(node.children))
+				origins.push(...collapsed)
+				return [{ category: 'document', children }]
+			}
+			if (node.category === 'text') return [node]
+			if (node.category !== 'element') return []
+			const name = node.name.toLowerCase()
+			if (!elements.has(name)) return node.children
+			const merged = mergeText(node.children)
+			const [content, collapsed] =
+				name === 'pre' || name === 'code' ? [merged, new Map()] : collapseText(merged)
+			origins.push(...collapsed)
+			const childless = VOID_ELEMENTS.includes(name)
+			const kept: ElementNode = {
+				category: 'element',
+				name,
+				attributes: base === undefined ? node.attributes : resolveAttributes(node, base),
+				children: childless ? [] : content,
+			}
+			if (!childless && isEmptyElement(kept)) return []
+			const only = content[0]
+			return content.length === 1 &&
+				node.attributes.length === 0 &&
+				only?.category === 'element' &&
+				only.name === name
+				? [only]
+				: [kept]
+		},
+	)
+	const derivations = resolveDerivations([...contentDerivations, ...new Map(origins)])
+	return deriveBaselineHandle(rooted, contentDocument, derivations)
+}
+
+/**
+ * Reads the span of every node of a document in walk order, the positional form two
+ * structurally equal documents compare by.
+ *
+ * @param document - The document to walk
+ * @param span - Reads one node's span
+ * @returns The spans in walk order, `undefined` where a node has none
+ */
+export function readHTMLSpans(
+	document: HTMLDocument,
+	span: (node: HTMLNode) => HTMLSpan | undefined,
+): ReadonlyArray<HTMLSpan | undefined> {
+	return walkNodes(document)
+		.map((node) => span(node))
+		.toArray()
+}
+
+/**
+ * Joins a unit at successive indexes until the text reaches about the requested size.
+ *
+ * @param unit - Writes the unit at an index
+ * @param chars - The size to reach
+ * @returns The joined units
+ */
+export function repeatHTMLUnit(unit: (index: number) => string, chars: number): string {
+	return Array.from({ length: Math.ceil(chars / unit(0).length) }, (_, index) => unit(index)).join(
+		'',
+	)
+}
+
+/**
+ * Builds the ten census shapes of the performance bar, each about the requested size.
+ *
+ * @param chars - The size each shape repeats its unit to reach
+ * @returns Each shape's name and source, in the bar's order
+ */
+export function buildHTMLCensusSources(
+	chars: number,
+): ReadonlyArray<readonly [name: string, source: string]> {
+	const depth = Math.floor(chars / 22)
+	const newsletter = repeatHTMLUnit(
+		(index) =>
+			`<table role="presentation" width="600" style="border:0"><tr><td align="left"><img src="cid:image${index}@example.test" alt="Banner ${index}"><h2>Story ${index}</h2><p>Figures for region ${index} rose by <strong>${index % 9}%</strong>; see the <a href="https://example.test/r/${index}">report</a>.</p></td></tr></table>\n`,
+		chars,
+	)
+	const article = repeatHTMLUnit(
+		(index) =>
+			`<h2 id="s${index}">Section ${index}</h2><p>The meeting on item ${index} agreed the <em>draft</em> and the <a href="/notes/${index}">notes</a>.</p><ul><li>Owner ${index}</li><li>Due ${index % 28}</li></ul><pre><code class="language-ts">const total = ${index} + 1\n</code></pre>\n`,
+		chars,
+	)
+	return [
+		[
+			'newsletter',
+			`<!DOCTYPE html><html><head><style>p{margin:0}</style></head><body>${newsletter}</body></html>`,
+		],
+		['article', `<main><article>${article}</article></main>`],
+		[
+			'entities',
+			repeatHTMLUnit(
+				(index) =>
+					`<p>Caf&eacute; &amp; cr&egrave;me &#x2014; &#8364;${index} &nbsp;&lt;tag&gt; &copy; &notin; &quot;q&quot;</p>`,
+				chars,
+			),
+		],
+		[
+			'attributes',
+			repeatHTMLUnit(
+				(index) =>
+					`<div id="d${index}" class="card card-${index % 7} shadow" data-index="${index}" title="Card ${index}" lang="en" dir="ltr" aria-label="Card ${index}" hidden="">x</div>`,
+				chars,
+			),
+		],
+		['nesting', `${'<div><span>'.repeat(depth)}deep${'</span></div>'.repeat(depth)}`],
+		[
+			'unclosed',
+			`<ul>${repeatHTMLUnit((index) => `<li>Item ${index}<p>Para ${index}`, chars)}</ul>`,
+		],
+		['formatting', repeatHTMLUnit((index) => `<b>bold ${index} <i>italic `, chars)],
+		[
+			'raw',
+			`<script>${repeatHTMLUnit((index) => `var value${index} = "<div>" + ${index};\n`, chars)}</script><style>.c0{color:red}\n</style>`,
+		],
+		['comments', repeatHTMLUnit((index) => `<!-- note ${index} --><p>${index}</p>`, chars)],
+		['text', `<p>${repeatHTMLUnit((index) => `word${index} `, chars)}</p>`],
+	]
+}
+
+/**
+ * Builds a document whose text nodes log every `category` read, so a test observes when a
+ * handle walks them.
+ *
+ * @param source - The HTML source whose text nodes are wrapped
+ * @returns The document and the log each wrapped `category` read appends its node to
+ */
+export function buildCountedHTMLDocument(source: string): {
+	readonly document: HTMLDocument
+	readonly reads: readonly HTMLNode[]
+} {
+	const reads: HTMLNode[] = []
+	const [document] = rewriteDocument(parseDocument(source), (node): HTMLNode => {
+		if (node.category !== 'text') return node
+		const counted: TextNode = { category: 'text', value: node.value }
+		Object.defineProperty(counted, 'category', {
+			enumerable: true,
+			get(): 'text' {
+				reads.push(counted)
+				return 'text'
+			},
+		})
+		return counted
+	})
+	return { document, reads }
 }
 
 /**

@@ -1,40 +1,42 @@
 import type {
 	ElementNode,
+	HTMLAttribute,
 	HTMLDerivation,
 	HTMLDistillOptions,
 	HTMLDocument,
 	HTMLHandlerMap,
 	HTMLInterface,
 	HTMLNode,
-	HTMLOrigin,
 	HTMLRewriteHandler,
 	HTMLSanitizeOptions,
 	HTMLSpan,
 } from './types.js'
 import { attempt, isString } from '@orkestrel/contract'
 import {
+	BLOCK_ELEMENTS,
 	BOILERPLATE_ELEMENTS,
 	CONTENT_ELEMENTS,
+	METADATA_ELEMENTS,
 	REGION_ELEMENTS,
 	SAFE_ATTRIBUTES,
 	SAFE_ELEMENTS,
 	SAFE_URL_SCHEMES,
+	TABLE_CELL_ELEMENTS,
 	UNSAFE_ELEMENTS,
 	VOID_ELEMENTS,
 } from './constants.js'
 import {
 	attributeOf,
-	collapseText,
 	extractRegion,
 	foldNode,
 	isEmptyElement,
 	mergeText,
 	pruneDocument,
 	resolveAttributes,
-	resolveDerivations,
 	renderHTML,
 	rewriteDocument,
 	sanitizeAttributes,
+	sanitizeURL,
 	walkNodes,
 } from './helpers.js'
 import { parseDocument, parseProvenance } from './parsers.js'
@@ -58,7 +60,10 @@ import { HTMLStream } from './HTMLStream.js'
  *   extracts content, pruning boilerplate regions and hidden chrome first, then sanitizing
  *   with the defaults, then re-rooting and reducing to the content vocabulary, because
  *   content extraction is not a second security surface. Each composes the pure leaves in
- *   `helpers.ts` over one shared bottom-up spine, {@link pruneDocument}.
+ *   `helpers.ts` over the bottom-up spines {@link pruneDocument} and {@link rewriteDocument}.
+ * - **Provenance.** A derived handle records its lineage and resolves its spans on its
+ *   first `span` call, so a pass whose result is never asked for a span pays no
+ *   provenance cost.
  *
  * @example
  * ```ts
@@ -72,16 +77,21 @@ import { HTMLStream } from './HTMLStream.js'
  */
 export class HTML implements HTMLInterface {
 	readonly #document: HTMLDocument
-	readonly #spans: Map<HTMLNode, HTMLSpan>
+	#spans: ReadonlyMap<HTMLNode, HTMLSpan> | undefined
+	#lineage:
+		| readonly [
+				origin: ReadonlyMap<HTMLNode, HTMLSpan>,
+				stages: ReadonlyArray<HTMLDerivation<HTMLDocument>>,
+		  ]
+		| undefined
 
 	constructor(input: string | HTMLDocument) {
 		if (isString(input)) {
 			const [document, spans] = parseProvenance(input)
 			this.#document = document
-			this.#spans = new Map(spans)
+			this.#spans = spans
 		} else {
 			this.#document = input
-			this.#spans = new Map()
 		}
 	}
 
@@ -93,11 +103,27 @@ export class HTML implements HTMLInterface {
 	/**
 	 * Returns the half-open original-input region that produced a node in this handle's tree.
 	 *
+	 * @remarks
+	 * A handle that `map`, `sanitize`, or `distill` returns resolves the provenance of every
+	 * node in its tree on its first `span` call and keeps the answers, so later calls read
+	 * them back and a handle never asked for a span resolves nothing. Until it is collected, a
+	 * derived handle therefore retains its parent chain: each intermediate document and
+	 * derivation map back to the nearest handle whose spans were resolved when it was derived.
+	 *
 	 * @param node - The node whose provenance to look up
 	 * @returns A fresh span value, or `undefined` when the node has no provenance here
+	 *
+	 * @example
+	 * ```ts
+	 * import { HTML, isTextNode } from '@orkestrel/html'
+	 *
+	 * const clean = new HTML('<p onclick="x()">Hello</p>').sanitize()
+	 * const text = clean.find(isTextNode)
+	 * text === undefined ? undefined : clean.span(text) // { start: 17, end: 22 }
+	 * ```
 	 */
 	span(node: HTMLNode): HTMLSpan | undefined {
-		const span = this.#spans.get(node)
+		const span = this.#resolveSpans().get(node)
 		return span === undefined ? undefined : { start: span.start, end: span.end }
 	}
 
@@ -211,10 +237,12 @@ export class HTML implements HTMLInterface {
 	 * Each allowlist option replaces its default rather than extending it, and the floor
 	 * documented on {@link HTMLSanitizeOptions} holds whatever the options say: an
 	 * `UNSAFE_ELEMENTS` subtree goes whole, a handler / `style` / `srcdoc` / namespaced
-	 * attribute always goes, a URL survives only as a relative or allowed-scheme value, a
-	 * safe element outside the allowlist is unwrapped to its children rather than dropped,
-	 * and a doctype is untouched. Unwrapping rejoins the text it splices together, so the
-	 * result is a fixpoint both directly and through a reparse of its own serialization.
+	 * attribute always goes, and a URL survives only as a relative or allowed-scheme value.
+	 * A `METADATA_ELEMENTS` member outside the allowlist goes whole, so a `title` never
+	 * becomes body text; any other element outside the allowlist is unwrapped to its
+	 * children rather than dropped. Unwrapping rejoins the text it splices together, so
+	 * sanitizing the result returns it unchanged, and after its serialization is reparsed,
+	 * that reparse is a fixpoint of both `sanitize` and the render-reparse roundtrip.
 	 *
 	 * @param options - The sanitize allowlists and comment policy
 	 * @returns A new handle over the sanitized document; an empty document when any step
@@ -249,11 +277,15 @@ export class HTML implements HTMLInterface {
 	 * `hidden` or `aria-hidden="true"` is dropped whole; the survivors are sanitized with the
 	 * defaults, because distilling narrows content and never widens the security floor; the
 	 * document is re-rooted at its single `main`, or failing that its single `article`, when
-	 * exactly one exists; everything outside `elements` is unwrapped to its children, an
-	 * attribute-free element wrapping only its own kind collapses, whitespace outside `pre`
-	 * and `code` collapses to single spaces, and an empty non-void element is dropped; and
-	 * finally every URL attribute is resolved against `base` when one is given. The result is
-	 * a pruned {@link HTMLInterface}, never a string: rendering stays a downstream choice.
+	 * exactly one exists; everything outside `elements` is unwrapped to its children, with one
+	 * space at each edge of an unwrapped `BLOCK_ELEMENTS` member that has children so its
+	 * words stay apart; an attribute-free element wrapping only its own kind collapses, an
+	 * empty element other than a void element, `td`, or `th` is dropped, and every URL
+	 * attribute is resolved against `base` when one is given, keeping its written value when
+	 * the resolved one is a URL `sanitize` refuses; and finally whitespace collapses to single
+	 * spaces in every text node outside a `pre` or `code` element, at any depth beneath it.
+	 * The result is a pruned {@link HTMLInterface}, never a string: rendering stays a
+	 * downstream choice, and distilling it again with the same options returns it unchanged.
 	 *
 	 * The `hidden` pass runs before the sanitize pass by necessity - `hidden` and
 	 * `aria-hidden` are outside `SAFE_ATTRIBUTES`, so sanitizing first would consume the
@@ -278,53 +310,92 @@ export class HTML implements HTMLInterface {
 			const [visibleDocument, visibleDerivations] = pruneDocument(this.#document, (node) =>
 				this.#pruneRegion(node, boilerplate),
 			)
-			const visible = this.#derive(visibleDocument, visibleDerivations)
-			const clean = visible.sanitize()
+			const clean = this.#derive(visibleDocument, visibleDerivations).sanitize()
 			const [rootedDocument, regionDerivations] = extractRegion(clean.document, REGION_ELEMENTS)
-			const rooted = clean.#derive(rootedDocument, regionDerivations)
-			const origins: HTMLOrigin[] = []
-			const [contentDocument, contentDerivations] = pruneDocument(rooted.document, (node) => {
-				const [replacements, derivations] = this.#keepContent(node, elements, base)
-				for (const origin of derivations) origins.push(origin)
-				return replacements
-			})
-			const derivations = resolveDerivations([...contentDerivations, ...new Map(origins)])
-			return rooted.#derive(contentDocument, derivations)
+			const [contentDocument, contentDerivations] = pruneDocument(rootedDocument, (node) =>
+				this.#keepContent(node, elements, base),
+			)
+			const literal = this.#findLiteralNodes(contentDocument)
+			const [collapsedDocument, collapseDerivations] = rewriteDocument(contentDocument, (node) =>
+				node.category === 'text' && !literal.has(node) && /[^\S ]|\s\s/.test(node.value)
+					? { category: 'text', value: node.value.replace(/\s+/g, ' ') }
+					: node,
+			)
+			return clean
+				.#derive(rootedDocument, regionDerivations)
+				.#derive(contentDocument, contentDerivations)
+				.#derive(collapsedDocument, collapseDerivations)
 		})
 		return outcome.success ? outcome.value : new HTML({ category: 'document', children: [] })
 	}
 
-	// Creates a fresh handle and resolves each carried node through this operation's
-	// one-source derivation chain. Unchanged references resolve directly by identity.
-	// The entry is read once, for the node being resolved, because a handler that hands
-	// back an original node gives that object an output entry of its own; every later hop
-	// reads its span first, so a reused original terminates the chain on its own region
-	// rather than following its unrelated output entry onto a foreign one.
+	// Records the stage on a fresh handle and resolves nothing until its first `span` call.
 	#derive(document: HTMLDocument, derivations: ReadonlyMap<HTMLNode, HTMLNode | undefined>): HTML {
 		const derived = new HTML(document)
-		for (const node of walkNodes(document)) {
-			const source = derivations.has(node) ? derivations.get(node) : node
-			const span = this.#traceSpan(source, derivations, new Set())
-			if (span !== undefined) derived.#spans.set(node, span)
-		}
+		const stage: HTMLDerivation<HTMLDocument> = [document, derivations]
+		derived.#lineage =
+			this.#spans !== undefined || this.#lineage === undefined
+				? [this.#spans ?? new Map(), [stage]]
+				: [this.#lineage[0], [...this.#lineage[1], stage]]
 		return derived
+	}
+
+	#resolveSpans(): ReadonlyMap<HTMLNode, HTMLSpan> {
+		if (this.#spans !== undefined) return this.#spans
+		const lineage = this.#lineage
+		const outcome = attempt(() =>
+			lineage === undefined
+				? new Map<HTMLNode, HTMLSpan>()
+				: lineage[1].reduce(
+						(spans, [document, derivations]) => this.#traceStage(spans, document, derivations),
+						lineage[0],
+					),
+		)
+		const spans = outcome.success ? outcome.value : new Map<HTMLNode, HTMLSpan>()
+		this.#spans = spans
+		return spans
+	}
+
+	// Reads the entry only for the resolved node, so a reused original ends its chain on its own region.
+	#traceStage(
+		spans: ReadonlyMap<HTMLNode, HTMLSpan>,
+		document: HTMLDocument,
+		derivations: ReadonlyMap<HTMLNode, HTMLNode | undefined>,
+	): ReadonlyMap<HTMLNode, HTMLSpan> {
+		return new Map(
+			walkNodes(document).flatMap((node): ReadonlyArray<readonly [HTMLNode, HTMLSpan]> => {
+				const source = derivations.has(node) ? derivations.get(node) : node
+				const span = this.#traceSpan(source, spans, derivations, new Set())
+				return span === undefined ? [] : [[node, span]]
+			}),
+		)
 	}
 
 	#traceSpan(
 		source: HTMLNode | undefined,
+		spans: ReadonlyMap<HTMLNode, HTMLSpan>,
 		derivations: ReadonlyMap<HTMLNode, HTMLNode | undefined>,
 		visited: Set<HTMLNode>,
 	): HTMLSpan | undefined {
 		if (source === undefined || visited.has(source)) return undefined
 		visited.add(source)
-		const span = this.#spans.get(source)
-		return span ?? this.#traceSpan(derivations.get(source), derivations, visited)
+		return (
+			spans.get(source) ?? this.#traceSpan(derivations.get(source), spans, derivations, visited)
+		)
 	}
 
-	// The sanitize policy for one node, applied bottom-up by `pruneDocument`, which hands the
-	// node its children already sanitized: the floor first (an unsafe subtree goes whole),
-	// then the allowlist (a safe element outside it unwraps to its children), then the
-	// attribute filter. Unwrapping splices text together, so every rebuilt list is rejoined.
+	// Collects every node beneath a `pre` or `code` element; a nested one is already a member.
+	#findLiteralNodes(document: HTMLDocument): ReadonlySet<HTMLNode> {
+		const literal = new Set<HTMLNode>()
+		for (const node of walkNodes(document)) {
+			if (node.category !== 'element' || literal.has(node)) continue
+			if (node.name !== 'pre' && node.name !== 'code') continue
+			for (const inner of walkNodes(node)) literal.add(inner)
+		}
+		return literal
+	}
+
+	// Applies the floor, then the allowlist, then the attribute filter to one bottom-up node.
 	#cleanNode(
 		node: HTMLNode,
 		elements: ReadonlySet<string>,
@@ -347,7 +418,7 @@ export class HTML implements HTMLInterface {
 		if (node.category !== 'element') return [node]
 		const name = node.name.toLowerCase()
 		if (UNSAFE_ELEMENTS.includes(name)) return []
-		if (!elements.has(name)) return node.children
+		if (!elements.has(name)) return METADATA_ELEMENTS.includes(name) ? [] : node.children
 		return [
 			{
 				category: 'element',
@@ -358,8 +429,7 @@ export class HTML implements HTMLInterface {
 		]
 	}
 
-	// The distill region policy for one node: a boilerplate region and an author-hidden
-	// element are noise in every reading of the page, so both go with their children.
+	// Drops a boilerplate region and an author-hidden element with their children.
 	#pruneRegion(node: HTMLNode, boilerplate: ReadonlySet<string>): readonly HTMLNode[] {
 		if (node.category === 'document') {
 			return [{ category: 'document', children: mergeText(node.children) }]
@@ -378,34 +448,32 @@ export class HTML implements HTMLInterface {
 		]
 	}
 
-	// The distill content policy for one node: keep the content vocabulary, melt everything
-	// else into it, and leave a `pre` / `code` body's whitespace exactly as written. Comments
-	// and doctypes carry structure rather than content, so they end here.
+	// Keeps the content vocabulary and melts everything else into it; comments and doctypes end here.
 	#keepContent(
 		node: HTMLNode,
 		elements: ReadonlySet<string>,
 		base: string | undefined,
-	): HTMLDerivation<readonly HTMLNode[]> {
-		const derivations = new Map<HTMLNode, HTMLNode | undefined>()
+	): readonly HTMLNode[] {
 		if (node.category === 'document') {
-			const [children, collapsed] = collapseText(mergeText(node.children))
-			return [[{ category: 'document', children }], collapsed]
+			return [{ category: 'document', children: mergeText(node.children) }]
 		}
-		if (node.category === 'text') return [[node], derivations]
-		if (node.category !== 'element') return [[], derivations]
+		if (node.category === 'text') return [node]
+		if (node.category !== 'element') return []
 		const name = node.name.toLowerCase()
-		if (!elements.has(name)) return [node.children, derivations]
-		const merged = mergeText(node.children)
-		const literal = name === 'pre' || name === 'code'
-		const [content, collapsed] = literal ? [merged, derivations] : collapseText(merged)
+		if (!elements.has(name)) {
+			return BLOCK_ELEMENTS.includes(name) && node.children.length > 0
+				? [{ category: 'text', value: ' ' }, ...node.children, { category: 'text', value: ' ' }]
+				: node.children
+		}
 		const childless = VOID_ELEMENTS.includes(name)
+		const content = childless ? [] : mergeText(node.children)
 		const kept: ElementNode = {
 			category: 'element',
 			name,
-			attributes: base === undefined ? node.attributes : resolveAttributes(node, base),
-			children: childless ? [] : content,
+			attributes: base === undefined ? node.attributes : this.#resolveContentURLs(node, base),
+			children: content,
 		}
-		if (!childless && isEmptyElement(kept)) return [[], collapsed]
+		if (!childless && isEmptyElement(kept) && !TABLE_CELL_ELEMENTS.includes(name)) return []
 		const only = content[0]
 		if (
 			content.length === 1 &&
@@ -414,8 +482,20 @@ export class HTML implements HTMLInterface {
 			only.category === 'element' &&
 			only.name === name
 		) {
-			return [[only], collapsed]
+			return [only]
 		}
-		return [[kept], collapsed]
+		return [kept]
+	}
+
+	// Resolves each URL attribute against the base, keeping the written value where the resolved one fails the floor.
+	#resolveContentURLs(node: ElementNode, base: string): readonly HTMLAttribute[] {
+		return resolveAttributes(node, base).map((attribute, index) => {
+			const written = node.attributes[index]?.value
+			return written === undefined ||
+				attribute.value === written ||
+				sanitizeURL(attribute.value ?? '', SAFE_URL_SCHEMES) !== ''
+				? attribute
+				: { name: attribute.name, value: written }
+		})
 	}
 }
