@@ -1,5 +1,6 @@
 import {
 	MAX_DEPTH,
+	createHTML,
 	isCommentNode,
 	isDoctypeNode,
 	isElementNode,
@@ -9,6 +10,7 @@ import {
 	isHTMLNode,
 	isTextNode,
 	parseDocument,
+	renderHTML,
 } from '@src/core'
 import { describe, expect, it } from 'vitest'
 import {
@@ -18,6 +20,7 @@ import {
 	buildHostileHTMLNode,
 	buildHostileHTMLPrototype,
 	buildRevokedHTMLNode,
+	buildSharedHTMLDocument,
 } from '../../setup.js'
 
 describe('from-unknown leaf guards', () => {
@@ -125,8 +128,58 @@ describe('recursive HTML guards', () => {
 		expect(isHTMLDocument(deep)).toBe(false)
 	})
 
-	it('validates a shared diamond graph once per node identity', () => {
-		expect(isHTMLDocument(buildDiamondHTMLDocument(MAX_DEPTH))).toBe(true)
+	it('refuses a container reached a second time and admits a leaf at several positions', () => {
+		const text = { category: 'text', value: 'again' }
+		const comment = { category: 'comment', value: 'note' }
+		const element = { category: 'element', name: 'b', attributes: [], children: [text] }
+		const leaves = { category: 'document', children: [text, comment, text, comment] }
+		expect(isHTMLDocument(leaves)).toBe(true)
+		expect(isHTMLNode(leaves)).toBe(true)
+		const twice = { category: 'document', children: [element, element] }
+		expect(isHTMLDocument(twice)).toBe(false)
+		expect(isHTMLNode(twice)).toBe(false)
+		const parents = {
+			category: 'document',
+			children: [
+				{ category: 'element', name: 'p', attributes: [], children: [element] },
+				{ category: 'element', name: 'p', attributes: [], children: [element] },
+			],
+		}
+		expect(isHTMLDocument(parents)).toBe(false)
+		const nested = { category: 'document', children: [] }
+		expect(
+			isHTMLNode({
+				category: 'element',
+				name: 'div',
+				attributes: [],
+				children: [nested, nested],
+			}),
+		).toBe(false)
+		expect(isHTMLDocument(buildSharedHTMLDocument())).toBe(false)
+		expect(isHTMLDocument(buildDiamondHTMLDocument(MAX_DEPTH))).toBe(false)
+		expect(isHTMLDocument(buildDiamondHTMLDocument(1))).toBe(true)
+	})
+
+	it('refuses the document a rewrite builds by returning one element for two positions', () => {
+		const shared = {
+			category: 'element',
+			name: 'i',
+			attributes: [],
+			children: [{ category: 'text', value: 'mark' }],
+		} as const
+		const text = { category: 'text', value: 'DONE' } as const
+		const page = createHTML('<p>TODO one</p><p>TODO two</p><b>x</b><b>y</b>')
+		const leaves = page.map((node) =>
+			node.category === 'text' && node.value.startsWith('TODO') ? text : node,
+		)
+		expect(isHTMLDocument(leaves.document)).toBe(true)
+		const mapped = page.map((node) => {
+			if (node.category === 'text' && node.value.startsWith('TODO')) return text
+			if (node.category === 'element' && node.name === 'b') return shared
+			return node
+		})
+		expect(isHTMLDocument(mapped.document)).toBe(false)
+		expect(renderHTML(mapped.document)).toBe('<p>DONE</p><p>DONE</p><i>mark</i><i></i>')
 	})
 
 	it('returns false without throwing for hostile getters and revoked proxies', () => {

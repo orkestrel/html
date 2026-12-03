@@ -1,8 +1,21 @@
-import type { ElementNode, HTMLDocument, HTMLNode } from '@src/core'
+import type {
+	ElementNode,
+	HTMLDerivation,
+	HTMLDocument,
+	HTMLHandlerMap,
+	HTMLNode,
+	HTMLOrigin,
+	HTMLPruneHandler,
+	HTMLRewriteHandler,
+} from '@src/core'
+import { attempt } from '@orkestrel/contract'
 import {
 	MAX_DEPTH,
+	RAW_ELEMENTS,
 	parseDocument,
 	renderHTML,
+	renderHTMLPart,
+	resolveDerivations,
 	SAFE_ELEMENTS,
 	SAFE_URL_SCHEMES,
 	UNSAFE_ELEMENTS,
@@ -855,6 +868,604 @@ export function buildHostileHTMLPrototype(): object {
 		get: throwHostileHTMLGetter,
 	})
 	return prototype
+}
+
+/**
+ * Builds a document whose `children` array replaces `Symbol.iterator` with one that yields its
+ * entries in reverse, so a traversal that reads by index answers differently from one that
+ * iterates.
+ *
+ * @returns A document whose root children iterate in reverse source order
+ */
+export function buildReversedHTMLDocument(): HTMLDocument {
+	const children: HTMLNode[] = [
+		{
+			category: 'element',
+			name: 'p',
+			attributes: [],
+			children: [{ category: 'text', value: 'a' }],
+		},
+		{ category: 'text', value: 'b' },
+		{ category: 'comment', value: 'c' },
+	]
+	Object.defineProperty(children, Symbol.iterator, {
+		value: () =>
+			[...children.keys()]
+				.reverse()
+				.map((index) => children[index])
+				.values(),
+	})
+	return { category: 'document', children }
+}
+
+/**
+ * Builds a document whose root `children` array holds holes between its entries.
+ *
+ * @returns A document whose sparse children skip two positions
+ */
+export function buildSparseHTMLDocument(): HTMLDocument {
+	const children: HTMLNode[] = []
+	children[1] = { category: 'text', value: 'a' }
+	children[3] = {
+		category: 'element',
+		name: 'b',
+		attributes: [],
+		children: [{ category: 'text', value: 'c' }],
+	}
+	children.length = 5
+	return { category: 'document', children }
+}
+
+/**
+ * Builds a document holding one element at two positions and one text node at two positions.
+ *
+ * @returns A document whose `i` element and `DONE` text each sit under two parents
+ */
+export function buildSharedHTMLDocument(): HTMLDocument {
+	const text: HTMLNode = { category: 'text', value: 'DONE' }
+	const element: ElementNode = {
+		category: 'element',
+		name: 'i',
+		attributes: [],
+		children: [{ category: 'text', value: 'mark' }],
+	}
+	const paragraphs = Array.from({ length: 2 }, (): HTMLNode => ({
+		category: 'element',
+		name: 'p',
+		attributes: [],
+		children: [text],
+	}))
+	return { category: 'document', children: [...paragraphs, element, element] }
+}
+
+/**
+ * Builds the documents the spine oracles compare over: the roundtrip and sanitizer corpora,
+ * the branching, self-holding, shared-`pre`, shared, reversed-iterator, and sparse builders,
+ * and a document deeper than the cap when `deep` is set.
+ *
+ * @param deep - If `true`, the list keeps the documents that reach nesting level `MAX_DEPTH` and
+ * ends with one deeper than the cap; if `false`, it holds only documents whose elements all sit
+ * above level `MAX_DEPTH`
+ * @returns The documents, each in a fresh object graph
+ */
+export function buildHTMLSpineCorpus(deep: boolean): readonly HTMLDocument[] {
+	const children: HTMLNode[] = []
+	const self: ElementNode = { category: 'element', name: 'p', attributes: [], children }
+	children.push(self)
+	const documents: readonly HTMLDocument[] = [
+		...buildHTMLRoundtripCorpus(),
+		...buildHTMLSanitizerCorpus().map((entry) => parseDocument(entry.source)),
+		{ category: 'document', children: [buildBranchingHTMLElement('div')] },
+		{ category: 'document', children: [self] },
+		buildSharedHTMLPreDocument(32),
+		buildSharedHTMLDocument(),
+		buildReversedHTMLDocument(),
+		buildSparseHTMLDocument(),
+		...(deep ? [buildDeepHTMLDocument(MAX_DEPTH + 40)] : []),
+	]
+	return documents.filter(
+		(document) =>
+			deep ||
+			foldBaselineNode(document, {
+				document: (_node, levels) => Math.max(0, ...levels),
+				element: (_node, levels) => 1 + Math.max(0, ...levels),
+				text: () => 0,
+				comment: () => 0,
+				doctype: () => 0,
+			}) < MAX_DEPTH,
+	)
+}
+
+/**
+ * Builds a handler table that logs each call and folds every node to a text that names its
+ * category and its children's results.
+ *
+ * @param calls - The log each handler call appends its node and child results to
+ * @returns A total handler table whose results expose the fold's shape
+ */
+export function buildRecordingHTMLHandlers(
+	calls: Array<readonly [HTMLNode, readonly string[]]>,
+): HTMLHandlerMap<string> {
+	return {
+		document: (node, children) => {
+			calls.push([node, children])
+			return `document(${children.join(',')})`
+		},
+		element: (node, children) => {
+			calls.push([node, children])
+			return `${node.name}(${children.join(',')})`
+		},
+		text: (node, children) => {
+			calls.push([node, children])
+			return `text:${node.value}`
+		},
+		comment: (node, children) => {
+			calls.push([node, children])
+			return `comment:${node.value}`
+		},
+		doctype: (node, children) => {
+			calls.push([node, children])
+			return `doctype:${node.name}`
+		},
+	}
+}
+
+/**
+ * Builds a rewrite handler that logs each node and upper-cases every text node.
+ *
+ * @param calls - The log each handler call appends its node to
+ * @returns A rewrite that replaces text and returns every other node unchanged
+ */
+export function buildRecordingHTMLRewrite(calls: HTMLNode[]): HTMLRewriteHandler {
+	return (node) => {
+		calls.push(node)
+		return node.category === 'text' ? { category: 'text', value: node.value.toUpperCase() } : node
+	}
+}
+
+/**
+ * Builds a prune handler that logs each node, drops comments, unwraps `b`, `i`, and `span`,
+ * and keeps every other node.
+ *
+ * @param calls - The log each handler call appends its node to
+ * @returns A prune exercising the drop, unwrap, and keep arms
+ */
+export function buildRecordingHTMLPrune(calls: HTMLNode[]): HTMLPruneHandler {
+	return (node) => {
+		calls.push(node)
+		if (node.category === 'comment') return []
+		if (node.category === 'element' && ['b', 'i', 'span'].includes(node.name)) return node.children
+		return [node]
+	}
+}
+
+/**
+ * Builds the nested-`div` source the D4 rows read: `depth` open `div` tags, then `tail`.
+ *
+ * @param depth - The number of nested `div` elements
+ * @param tail - The source placed inside the innermost `div`
+ * @returns The nested source, closed again
+ */
+export function buildNestedHTMLSource(depth: number, tail: string): string {
+	return `${'<div>'.repeat(depth)}${tail}${'</div>'.repeat(depth)}`
+}
+
+/**
+ * Serializes a node in the bec4eac form of `renderHTML`, the oracle its spine rewrite equals.
+ *
+ * @param node - The node or document to serialize
+ * @returns The bec4eac serialization
+ */
+export function renderBaselineHTML(node: HTMLNode): string {
+	const outcome = attempt(() => {
+		const stack: Array<{
+			readonly node: HTMLNode
+			readonly depth: number
+			readonly expanded: boolean
+			readonly count: number
+		}> = [{ node, depth: -1, expanded: false, count: 0 }]
+		const values: string[] = []
+		const visited = new WeakSet<object>()
+		while (stack.length > 0) {
+			const frame = stack.pop()
+			if (frame === undefined) continue
+			const current = frame.node
+			if (!frame.expanded) {
+				if (visited.has(current)) {
+					stack.push({ ...frame, expanded: true, count: 0 })
+					continue
+				}
+				visited.add(current)
+				const children =
+					frame.depth < MAX_DEPTH &&
+					(current.category === 'document' ||
+						(current.category === 'element' && !RAW_ELEMENTS.includes(current.name.toLowerCase())))
+						? Iterator.from(current.children)
+								.filter((child) => child !== undefined)
+								.toArray()
+						: []
+				stack.push({ ...frame, expanded: true, count: children.length })
+				const depth = current.category === 'document' ? 0 : frame.depth + 1
+				const length = children.length
+				for (const offset of Array.from({ length }).keys()) {
+					const child = children[length - offset - 1]
+					if (child !== undefined) stack.push({ node: child, depth, expanded: false, count: 0 })
+				}
+				continue
+			}
+			const children =
+				frame.count === 0 ? [] : values.splice(values.length - frame.count, frame.count)
+			const value = renderHTMLPart(current, children)
+			if (stack.length === 0) return value
+			values.push(value)
+		}
+		return ''
+	})
+	return outcome.success ? outcome.value : ''
+}
+
+/**
+ * Walks a node in the bec4eac form of `walkNodes`, the oracle its rewrite equals.
+ *
+ * @param node - The root node
+ * @returns The bec4eac pre-order walk
+ */
+export function* walkBaselineNodes(node: HTMLNode): Generator<HTMLNode> {
+	try {
+		const stack: Array<{ readonly node: HTMLNode; readonly depth: number }> = [{ node, depth: -1 }]
+		const visited = new WeakSet<object>()
+		while (stack.length > 0) {
+			const frame = stack.pop()
+			if (frame === undefined) continue
+			if (visited.has(frame.node)) continue
+			visited.add(frame.node)
+			yield frame.node
+			if (
+				frame.depth >= MAX_DEPTH ||
+				(frame.node.category !== 'document' && frame.node.category !== 'element')
+			) {
+				continue
+			}
+			const depth = frame.node.category === 'document' ? 0 : frame.depth + 1
+			const length = frame.node.children.length
+			for (const offset of Array.from({ length }).keys()) {
+				const child = frame.node.children[length - offset - 1]
+				if (child !== undefined) stack.push({ node: child, depth })
+			}
+		}
+	} catch {
+		return
+	}
+}
+
+/**
+ * Folds a node in the bec4eac form of `foldNode`, the oracle its spine rewrite equals.
+ *
+ * @param node - The root node
+ * @param handlers - One handler for every HTML node category
+ * @returns The bec4eac folded value
+ */
+export function foldBaselineNode<T>(node: HTMLNode, handlers: HTMLHandlerMap<T>): T {
+	const stack: Array<{
+		readonly node: HTMLNode
+		readonly depth: number
+		readonly expanded: boolean
+		readonly count: number
+	}> = [{ node, depth: -1, expanded: false, count: 0 }]
+	const values: T[] = []
+	const visited = new WeakSet<object>()
+	while (stack.length > 0) {
+		const frame = stack.pop()
+		if (frame === undefined) continue
+		if (!frame.expanded) {
+			if (visited.has(frame.node)) {
+				stack.push({ ...frame, expanded: true, count: 0 })
+				continue
+			}
+			visited.add(frame.node)
+			const children =
+				frame.depth < MAX_DEPTH &&
+				(frame.node.category === 'document' || frame.node.category === 'element')
+					? Iterator.from(frame.node.children)
+							.filter((child) => child !== undefined)
+							.toArray()
+					: []
+			stack.push({ ...frame, expanded: true, count: children.length })
+			const depth = frame.node.category === 'document' ? 0 : frame.depth + 1
+			const length = children.length
+			for (const offset of Array.from({ length }).keys()) {
+				const child = children[length - offset - 1]
+				if (child !== undefined) stack.push({ node: child, depth, expanded: false, count: 0 })
+			}
+			continue
+		}
+		const children =
+			frame.count === 0 ? [] : values.splice(values.length - frame.count, frame.count)
+		const value =
+			frame.node.category === 'document'
+				? handlers.document(frame.node, children)
+				: frame.node.category === 'element'
+					? handlers.element(frame.node, children)
+					: frame.node.category === 'text'
+						? handlers.text(frame.node, children)
+						: frame.node.category === 'comment'
+							? handlers.comment(frame.node, children)
+							: handlers.doctype(frame.node, children)
+		if (stack.length === 0) return value
+		values.push(value)
+	}
+	return handlers.document({ category: 'document', children: [] }, [])
+}
+
+/**
+ * Rewrites a document in the bec4eac form of `rewriteDocument`, the oracle its spine rewrite
+ * equals.
+ *
+ * @param document - The document to rewrite
+ * @param rewrite - The bottom-up rewrite handler
+ * @returns The bec4eac rewritten document and derivations
+ */
+export function rewriteBaselineDocument(
+	document: HTMLDocument,
+	rewrite: HTMLRewriteHandler,
+): HTMLDerivation<HTMLDocument> {
+	const origins: HTMLOrigin[] = []
+	const outputs = new Map<HTMLNode, HTMLNode>()
+	const outcome = attempt((): HTMLDerivation<HTMLDocument> => {
+		const stack: Array<{
+			readonly node: HTMLNode
+			readonly depth: number
+			readonly expanded: boolean
+			readonly count: number
+		}> = [{ node: document, depth: -1, expanded: false, count: 0 }]
+		const values: HTMLNode[] = []
+		const visited = new WeakSet<object>()
+		while (stack.length > 0) {
+			const frame = stack.pop()
+			if (frame === undefined) continue
+			const current = frame.node
+			if (!frame.expanded) {
+				if (visited.has(current)) {
+					stack.push({ ...frame, expanded: true, count: 0 })
+					continue
+				}
+				visited.add(current)
+				if (current.category !== 'document' && frame.depth >= MAX_DEPTH) {
+					values.push(current)
+					continue
+				}
+				const children =
+					current.category === 'document' || current.category === 'element'
+						? Iterator.from(current.children)
+								.filter((child) => child !== undefined)
+								.toArray()
+						: []
+				stack.push({ ...frame, expanded: true, count: children.length })
+				const depth = current.category === 'document' ? 0 : frame.depth + 1
+				const length = children.length
+				for (const offset of Array.from({ length }).keys()) {
+					const child = children[length - offset - 1]
+					if (child !== undefined) stack.push({ node: child, depth, expanded: false, count: 0 })
+				}
+				continue
+			}
+			const children =
+				frame.count === 0 ? [] : values.splice(values.length - frame.count, frame.count)
+			const changed =
+				(current.category === 'document' || current.category === 'element') &&
+				(children.length !== current.children.length ||
+					children.some((child, index) => child !== current.children[index]))
+			const candidate: HTMLNode =
+				changed && current.category === 'document'
+					? { category: 'document', children }
+					: changed && current.category === 'element'
+						? { category: 'element', name: current.name, attributes: current.attributes, children }
+						: current
+			if (candidate !== current) origins.push([candidate, current])
+			const rewritten = rewrite(candidate)
+			const source = outputs.get(rewritten)
+			if (source === undefined) outputs.set(rewritten, current)
+			else if (source !== current) origins.push([rewritten, undefined])
+			if (rewritten !== candidate) origins.push([rewritten, current])
+			if (stack.length === 0) {
+				return [
+					rewritten.category === 'document'
+						? rewritten
+						: candidate.category === 'document'
+							? candidate
+							: document,
+					resolveDerivations(origins),
+				]
+			}
+			values.push(rewritten)
+		}
+		return [document, resolveDerivations(origins)]
+	})
+	return outcome.success ? outcome.value : [document, new Map()]
+}
+
+/**
+ * Prunes a document in the bec4eac form of `pruneDocument`, the oracle its spine rewrite equals
+ * outside the D4 rows.
+ *
+ * @param document - The document to rebuild
+ * @param prune - The bottom-up handler mapping one node to the nodes that replace it
+ * @returns The bec4eac rebuilt document and derivations
+ */
+export function pruneBaselineDocument(
+	document: HTMLDocument,
+	prune: HTMLPruneHandler,
+): HTMLDerivation<HTMLDocument> {
+	const origins: HTMLOrigin[] = []
+	const outcome = attempt((): HTMLDerivation<HTMLDocument> => {
+		const stack: Array<{
+			readonly node: HTMLNode
+			readonly depth: number
+			readonly expanded: boolean
+			readonly count: number
+		}> = [{ node: document, depth: -1, expanded: false, count: 0 }]
+		const results: Array<readonly HTMLNode[]> = []
+		const visited = new WeakSet<object>()
+		while (stack.length > 0) {
+			const frame = stack.pop()
+			if (frame === undefined) continue
+			const current = frame.node
+			if (!frame.expanded) {
+				if (visited.has(current)) {
+					stack.push({ ...frame, expanded: true, count: 0 })
+					continue
+				}
+				visited.add(current)
+				const children =
+					frame.depth < MAX_DEPTH &&
+					(current.category === 'document' || current.category === 'element')
+						? Iterator.from(current.children)
+								.filter((child) => child !== undefined)
+								.toArray()
+						: []
+				stack.push({ ...frame, expanded: true, count: children.length })
+				const depth = current.category === 'document' ? 0 : frame.depth + 1
+				const length = children.length
+				for (const offset of Array.from({ length }).keys()) {
+					const child = children[length - offset - 1]
+					if (child !== undefined) stack.push({ node: child, depth, expanded: false, count: 0 })
+				}
+				continue
+			}
+			const pruned =
+				frame.count === 0 ? [] : results.splice(results.length - frame.count, frame.count)
+			const children = Iterator.from(pruned)
+				.flatMap((group) => Iterator.from(group))
+				.toArray()
+			const changed =
+				(current.category === 'document' || current.category === 'element') &&
+				(children.length !== current.children.length ||
+					children.some((child, index) => child !== current.children[index]))
+			const candidate: HTMLNode =
+				changed && current.category === 'document'
+					? { category: 'document', children }
+					: changed && current.category === 'element'
+						? { category: 'element', name: current.name, attributes: current.attributes, children }
+						: current
+			if (candidate !== current) origins.push([candidate, current])
+			const replacements = prune(candidate)
+			if (replacements.length === 1) {
+				const replacement = replacements[0]
+				const child =
+					replacement !== undefined &&
+					(candidate.category === 'document' || candidate.category === 'element') &&
+					candidate.children.includes(replacement)
+				if (replacement !== undefined && replacement !== candidate && !child) {
+					origins.push([replacement, current])
+				}
+			}
+			if (stack.length === 0) {
+				const root = replacements[0]
+				if (root !== undefined && root.category === 'document') {
+					return [root, resolveDerivations(origins)]
+				}
+				const rest = Iterator.from(replacements)
+					.filter((node) => node.category !== 'document')
+					.toArray()
+				return [{ category: 'document', children: rest }, resolveDerivations(origins)]
+			}
+			results.push(replacements)
+		}
+		return [{ category: 'document', children: [] }, resolveDerivations(origins)]
+	})
+	return outcome.success ? outcome.value : [{ category: 'document', children: [] }, new Map()]
+}
+
+/**
+ * Joins adjacent text in the bec4eac form of `mergeText`, the oracle its rewrite deep-equals.
+ *
+ * @param children - The rebuilt sibling list
+ * @returns A fresh list with adjacent text joined and empty text removed
+ */
+export function mergeBaselineText(children: readonly HTMLNode[]): readonly HTMLNode[] {
+	const outcome = attempt((): readonly HTMLNode[] => {
+		const nodes = Iterator.from(children)
+			.filter(
+				(child) => child !== undefined && (child.category !== 'text' || child.value.length > 0),
+			)
+			.toArray()
+		const starts = nodes.flatMap((node, index) =>
+			node.category === 'text' && nodes[index - 1]?.category === 'text' ? [] : [index],
+		)
+		return starts.flatMap((start, index): readonly HTMLNode[] => {
+			const group = nodes.slice(start, starts[index + 1])
+			const first = group[0]
+			if (first === undefined) return []
+			if (first.category !== 'text' || group.length === 1) return [first]
+			return [
+				{
+					category: 'text',
+					value: group.map((node) => (node.category === 'text' ? node.value : '')).join(''),
+				},
+			]
+		})
+	})
+	return outcome.success ? outcome.value : children
+}
+
+/**
+ * Collapses text whitespace in the bec4eac form of `collapseText`, the oracle its rewrite
+ * deep-equals.
+ *
+ * @param children - The sibling list whose text children are collapsed
+ * @returns A fresh collapsed list and its derivations
+ */
+export function collapseBaselineText(
+	children: readonly HTMLNode[],
+): HTMLDerivation<readonly HTMLNode[]> {
+	const outcome = attempt((): HTMLDerivation<readonly HTMLNode[]> => {
+		const entries = Iterator.from(children)
+			.filter((child) => child !== undefined)
+			.map((child): readonly [HTMLNode, HTMLNode | undefined] =>
+				child.category === 'text'
+					? [{ category: 'text', value: child.value.replace(/\s+/g, ' ') }, child]
+					: [child, undefined],
+			)
+			.toArray()
+		return [
+			entries.map(([node]) => node),
+			new Map(entries.filter(([, source]) => source !== undefined)),
+		]
+	})
+	return outcome.success ? outcome.value : [children, new Map()]
+}
+
+/**
+ * Re-roots a document in the bec4eac form of `extractRegion`, the oracle its one-walk rewrite
+ * equals.
+ *
+ * @param document - The document to re-root
+ * @param names - The candidate region element names, most specific first
+ * @returns The bec4eac re-rooted document and derivations
+ */
+export function extractBaselineRegion(
+	document: HTMLDocument,
+	names: readonly string[],
+): HTMLDerivation<HTMLDocument> {
+	const outcome = attempt((): HTMLDerivation<HTMLDocument> => {
+		for (const name of names) {
+			const expected = name.toLowerCase()
+			const matches = walkBaselineNodes(document)
+				.filter(
+					(node): node is ElementNode =>
+						node.category === 'element' && node.name.toLowerCase() === expected,
+				)
+				.take(2)
+				.toArray()
+			const region = matches[0]
+			if (matches.length === 1 && region !== undefined) {
+				const rooted: HTMLDocument = { category: 'document', children: region.children }
+				return [rooted, new Map([[rooted, region]])]
+			}
+		}
+		return [document, new Map()]
+	})
+	return outcome.success ? outcome.value : [document, new Map()]
 }
 
 /**

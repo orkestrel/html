@@ -13,7 +13,6 @@ import {
 	holds,
 	isArray,
 	isInteger,
-	isObject,
 	isRecord,
 	isString,
 	literalOf,
@@ -100,31 +99,31 @@ export const isDoctypeNode: Guard<DoctypeNode> = recordOf(
 
 /**
  * Determines whether an arbitrary value is a valid HTML node - the value and every
- * descendant, walked iteratively, cycle-checked, capped at {@link MAX_DEPTH}, and held to
- * the void-element empty-children invariant.
+ * descendant, walked iteratively, capped at {@link MAX_DEPTH}, and held to the void-element
+ * empty-children invariant. A document or element reached a second time, through a cycle or a
+ * second parent, is refused; a text, comment, or doctype leaf can sit at several positions.
  *
  * @param value - The value to validate
- * @returns True if the value is a complete, cycle-free node within
- * {@link MAX_DEPTH}; false otherwise
+ * @returns True if the value is a complete node within {@link MAX_DEPTH} whose every
+ * container holds one position; false otherwise
+ *
+ * @example
+ * ```ts
+ * import { isHTMLNode } from '@orkestrel/html'
+ *
+ * const shared = { category: 'element', name: 'b', attributes: [], children: [] }
+ * isHTMLNode({ category: 'document', children: [shared, shared] }) // false
+ * ```
  */
 export function isHTMLNode(value: unknown): value is HTMLNode {
 	return holds(() => {
-		const ancestors = new WeakSet<object>()
-		const visited = new WeakSet<object>()
-		const pending: Array<{
-			readonly value: unknown
-			readonly depth: number
-			readonly final: boolean
-		}> = [{ value, depth: 0, final: false }]
+		const reached = new WeakSet<object>()
+		const pending: Array<{ readonly value: unknown; readonly depth: number }> = [
+			{ value, depth: 0 },
+		]
 		while (pending.length > 0) {
 			const entry = pending.pop()
 			if (entry === undefined) continue
-			if (entry.final) {
-				if (isObject(entry.value)) {
-					ancestors.delete(entry.value)
-				}
-				continue
-			}
 			if (!isRecord(entry.value) || entry.depth > MAX_DEPTH + 1) return false
 			if (entry.value.category === 'text') {
 				if (!isTextNode(entry.value)) return false
@@ -141,12 +140,11 @@ export function isHTMLNode(value: unknown): value is HTMLNode {
 			if (
 				entry.depth > MAX_DEPTH ||
 				(entry.value.category !== 'document' && entry.value.category !== 'element') ||
-				ancestors.has(entry.value)
+				reached.has(entry.value)
 			) {
 				return false
 			}
-			if (visited.has(entry.value)) continue
-			visited.add(entry.value)
+			reached.add(entry.value)
 			if (entry.value.category === 'document') {
 				if (Object.keys(entry.value).length !== 2 || !isArray(entry.value.children)) return false
 			} else if (
@@ -158,15 +156,9 @@ export function isHTMLNode(value: unknown): value is HTMLNode {
 			) {
 				return false
 			}
-			ancestors.add(entry.value)
-			pending.push({ value: entry.value, depth: entry.depth, final: true })
-			const length = entry.value.children.length
-			for (const offset of Array.from({ length }).keys()) {
-				pending.push({
-					value: entry.value.children[length - offset - 1],
-					depth: entry.depth + 1,
-					final: false,
-				})
+			const children = entry.value.children
+			for (let index = children.length - 1; index >= 0; index -= 1) {
+				pending.push({ value: children[index], depth: entry.depth + 1 })
 			}
 		}
 		return true
@@ -177,8 +169,20 @@ export function isHTMLNode(value: unknown): value is HTMLNode {
  * Determines whether an arbitrary value is a valid HTML document - the whole-node check
  * narrowed to the root category, and the gate to run before adopting an untrusted document.
  *
+ * @remarks
+ * A document holding one document or element at two positions is refused; a shared leaf is
+ * admitted.
+ *
  * @param value - The value to validate
  * @returns True if the value is a document with valid descendants; false otherwise
+ *
+ * @example
+ * ```ts
+ * import { isHTMLDocument } from '@orkestrel/html'
+ *
+ * const shared = { category: 'text', value: 'again' }
+ * isHTMLDocument({ category: 'document', children: [shared, shared] }) // true
+ * ```
  */
 export function isHTMLDocument(value: unknown): value is HTMLDocument {
 	return isHTMLNode(value) && value.category === 'document'

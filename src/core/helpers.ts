@@ -916,59 +916,35 @@ export function collapseSpace(value: string): string {
  * @remarks
  * Never throws: it refuses a construct rather than emit an unsafe one. Invalid element
  * names unwrap to their children. Raw-text bodies containing their own matching close-tag
- * sequence are dropped. Descent stops after {@link MAX_DEPTH}.
+ * sequence are dropped. Descent stops after {@link MAX_DEPTH}. A container reached a second
+ * time renders with no children, so a hand-built cycle ends.
  *
  * @param node - The node or document to serialize
  * @returns Canonical HTML, or `''` if a hostile value prevents serialization
+ *
+ * @example
+ * ```ts
+ * import { parseDocument, renderHTML } from '@orkestrel/html'
+ *
+ * renderHTML(parseDocument('<P CLASS=a>x<BR/></P>')) // '<p class="a">x<br></p>'
+ * ```
  */
 export function renderHTML(node: HTMLNode): string {
-	const outcome = attempt(() => {
-		const stack: Array<{
-			readonly node: HTMLNode
-			readonly depth: number
-			readonly expanded: boolean
-			readonly count: number
-		}> = [{ node, depth: -1, expanded: false, count: 0 }]
-		const values: string[] = []
-		const visited = new WeakSet<object>()
-		while (stack.length > 0) {
-			const frame = stack.pop()
-			if (frame === undefined) continue
-			const current = frame.node
-			if (!frame.expanded) {
-				if (visited.has(current)) {
-					stack.push({ ...frame, expanded: true, count: 0 })
-					continue
-				}
-				visited.add(current)
-				const children =
-					frame.depth < MAX_DEPTH &&
-					(current.category === 'document' ||
-						(current.category === 'element' && !RAW_ELEMENTS.includes(current.name.toLowerCase())))
-						? Iterator.from(current.children)
-								.filter((child) => child !== undefined)
-								.toArray()
-						: []
-				stack.push({ ...frame, expanded: true, count: children.length })
-				const depth = current.category === 'document' ? 0 : frame.depth + 1
-				const length = children.length
-				for (const offset of Array.from({ length }).keys()) {
-					const index = length - offset - 1
-					const child = children[index]
-					if (child !== undefined) {
-						stack.push({ node: child, depth, expanded: false, count: 0 })
-					}
-				}
-				continue
-			}
-			const children =
-				frame.count === 0 ? [] : values.splice(values.length - frame.count, frame.count)
-			const value = renderHTMLPart(current, children)
-			if (stack.length === 0) return value
-			values.push(value)
-		}
-		return ''
-	})
+	const outcome = attempt(() =>
+		reduceNodes<number, string>(
+			node,
+			-1,
+			(current, depth) =>
+				depth < MAX_DEPTH &&
+				(current.category === 'document' ||
+					(current.category === 'element' && !RAW_ELEMENTS.includes(current.name.toLowerCase())))
+					? current.category === 'document'
+						? 0
+						: depth + 1
+					: undefined,
+			(current, _depth, parts) => renderHTMLPart(current, parts ?? []),
+		),
+	)
 	return outcome.success ? outcome.value : ''
 }
 
@@ -1122,40 +1098,118 @@ export function renderText(node: HTMLNode): string {
 }
 
 /**
+ * Reduces an HTML node bottom-up over an iterative post-order walk, the one spine every
+ * tree pass folds on.
+ *
+ * @remarks
+ * Each container's children are read once through their iterator, and a hole is skipped.
+ * `descend` answers the context a container hands its children, or `undefined` to stop
+ * there; `step` then receives that container with `undefined` in place of its results. A
+ * container reached a second time is never expanded again: `step` receives it with
+ * `undefined`, so each container expands once and a cycle ends. A leaf receives `[]`. The
+ * walk catches nothing: an error from `descend`, `step`, or a malformed node reaches the
+ * caller.
+ *
+ * @param node - The root node
+ * @param context - The root's context
+ * @param descend - Answers a container's child context, or `undefined` to leave it unexpanded
+ * @param step - Combines a node with its children's results; `undefined` for an unexpanded
+ * container
+ * @returns The root's step result
+ *
+ * @example
+ * ```ts
+ * import { parseDocument, reduceNodes } from '@orkestrel/html'
+ *
+ * const count = reduceNodes(
+ *   parseDocument('<p>one <b>two</b></p>'),
+ *   0,
+ *   (_node, depth) => depth + 1,
+ *   (_node, _depth, children: readonly number[] | undefined) =>
+ *     (children ?? []).reduce((sum, child) => sum + child, 1),
+ * )
+ * count // 5: the document, `p`, `b`, and two text nodes
+ * ```
+ */
+export function reduceNodes<C, R>(
+	node: HTMLNode,
+	context: C,
+	descend: (node: HTMLNode, context: C) => C | undefined,
+	step: (node: HTMLNode, context: C, children: readonly R[] | undefined) => R,
+): R {
+	const pending: Array<{
+		readonly node: HTMLNode
+		readonly context: C
+		readonly mark: number | undefined
+	}> = [{ node, context, mark: undefined }]
+	const values: R[] = []
+	const reached = new WeakSet<HTMLNode>()
+	while (pending.length > 0) {
+		const frame = pending.pop()
+		if (frame === undefined) continue
+		const current = frame.node
+		const container = current.category === 'document' || current.category === 'element'
+		if (frame.mark === undefined && container && !reached.has(current)) {
+			reached.add(current)
+			const inner = descend(current, frame.context)
+			if (inner !== undefined) {
+				const children = [...Iterator.from(current.children)]
+				pending.push({ node: current, context: frame.context, mark: values.length })
+				for (let index = children.length - 1; index >= 0; index -= 1) {
+					const child = children[index]
+					if (child !== undefined) pending.push({ node: child, context: inner, mark: undefined })
+				}
+				continue
+			}
+		}
+		const children =
+			frame.mark !== undefined ? values.splice(frame.mark) : container ? undefined : []
+		const value = step(current, frame.context, children)
+		if (pending.length === 0) return value
+		values.push(value)
+	}
+	// Unreachable: the root's own frame returns from inside the loop.
+	return step(node, context, undefined)
+}
+
+/**
  * Walks an HTML node depth-first in pre-order, lazily and depth-bounded, including the
  * supplied root.
  *
  * @remarks
  * The deep traversal: `walk`, `find`, `filter`, and `reduce` all iterate this one generator,
- * so one ordering law covers the whole query surface.
+ * so one ordering law covers the whole query surface. A leaf is yielded at every position
+ * it holds; a container reached a second time is yielded and not expanded again.
  *
  * @param node - The root node
  * @returns A depth-bounded generator of visited nodes
+ *
+ * @example
+ * ```ts
+ * import { parseDocument, walkNodes } from '@orkestrel/html'
+ *
+ * walkNodes(parseDocument('<p>x</p>'))
+ *   .map((node) => node.category)
+ *   .toArray() // ['document', 'element', 'text']
+ * ```
  */
 export function* walkNodes(node: HTMLNode): Generator<HTMLNode> {
-	// The one exception boundary here that is not `attempt`: a generator yields from inside
-	// its own body, and `attempt` returns a value rather than resuming a suspended frame, so
-	// wrapping this body would collect the whole traversal eagerly instead of streaming it.
+	// `attempt` returns a value and cannot resume a suspended generator, so this body catches.
 	try {
 		const stack: Array<{ readonly node: HTMLNode; readonly depth: number }> = [{ node, depth: -1 }]
-		const visited = new WeakSet<object>()
+		const reached = new WeakSet<HTMLNode>()
 		while (stack.length > 0) {
 			const frame = stack.pop()
 			if (frame === undefined) continue
-			if (visited.has(frame.node)) continue
-			visited.add(frame.node)
-			yield frame.node
-			if (
-				frame.depth >= MAX_DEPTH ||
-				(frame.node.category !== 'document' && frame.node.category !== 'element')
-			) {
-				continue
-			}
-			const depth = frame.node.category === 'document' ? 0 : frame.depth + 1
-			const length = frame.node.children.length
-			for (const offset of Array.from({ length }).keys()) {
-				const index = length - offset - 1
-				const child = frame.node.children[index]
+			const current = frame.node
+			yield current
+			if (current.category !== 'document' && current.category !== 'element') continue
+			if (frame.depth >= MAX_DEPTH || reached.has(current)) continue
+			reached.add(current)
+			const depth = current.category === 'document' ? 0 : frame.depth + 1
+			const length = current.children.length
+			for (let index = length - 1; index >= 0; index -= 1) {
+				const child = current.children[index]
 				if (child !== undefined) stack.push({ node: child, depth })
 			}
 		}
@@ -1169,76 +1223,47 @@ export function* walkNodes(node: HTMLNode): Generator<HTMLNode> {
  * first, then its own handler runs with those already-folded results.
  *
  * @remarks
- * A node at the depth cap is folded with an empty child result list.
+ * A node at the depth cap, and a container reached a second time, is folded with an empty
+ * child result list.
  *
  * @param node - The root node
  * @param handlers - One handler for every HTML node category
  * @returns The folded value
+ *
+ * @example
+ * ```ts
+ * import { foldNode, parseDocument } from '@orkestrel/html'
+ *
+ * const sum = (_: unknown, children: readonly number[]) =>
+ *   children.reduce((total, value) => total + value, 0)
+ * foldNode(parseDocument('<p>a<b>b</b></p>'), {
+ *   document: sum,
+ *   element: sum,
+ *   text: () => 1,
+ *   comment: () => 0,
+ *   doctype: () => 0,
+ * }) // 2
+ * ```
  */
 export function foldNode<T>(node: HTMLNode, handlers: HTMLHandlerMap<T>): T {
-	const stack: Array<{
-		readonly node: HTMLNode
-		readonly depth: number
-		readonly expanded: boolean
-		readonly count: number
-	}> = [{ node, depth: -1, expanded: false, count: 0 }]
-	const values: T[] = []
-	const visited = new WeakSet<object>()
-	while (stack.length > 0) {
-		const frame = stack.pop()
-		if (frame === undefined) continue
-		if (!frame.expanded) {
-			if (visited.has(frame.node)) {
-				stack.push({ ...frame, expanded: true, count: 0 })
-				continue
-			}
-			visited.add(frame.node)
-			const children =
-				frame.depth < MAX_DEPTH &&
-				(frame.node.category === 'document' || frame.node.category === 'element')
-					? Iterator.from(frame.node.children)
-							.filter((child) => child !== undefined)
-							.toArray()
-					: []
-			stack.push({ ...frame, expanded: true, count: children.length })
-			const depth = frame.node.category === 'document' ? 0 : frame.depth + 1
-			const length = children.length
-			for (const offset of Array.from({ length }).keys()) {
-				const index = length - offset - 1
-				const child = children[index]
-				if (child !== undefined) {
-					stack.push({ node: child, depth, expanded: false, count: 0 })
-				}
-			}
-			continue
-		}
-		const children =
-			frame.count === 0 ? [] : values.splice(values.length - frame.count, frame.count)
-		const value =
-			frame.node.category === 'document'
-				? handlers.document(frame.node, children)
-				: frame.node.category === 'element'
-					? handlers.element(frame.node, children)
-					: frame.node.category === 'text'
-						? handlers.text(frame.node, children)
-						: frame.node.category === 'comment'
-							? handlers.comment(frame.node, children)
-							: handlers.doctype(frame.node, children)
-		if (stack.length === 0) return value
-		values.push(value)
-	}
-	switch (node.category) {
-		case 'document':
-			return handlers.document(node, [])
-		case 'element':
-			return handlers.element(node, [])
-		case 'text':
-			return handlers.text(node, [])
-		case 'comment':
-			return handlers.comment(node, [])
-		case 'doctype':
-			return handlers.doctype(node, [])
-	}
+	return reduceNodes<number, T>(
+		node,
+		-1,
+		(current, depth) =>
+			depth < MAX_DEPTH ? (current.category === 'document' ? 0 : depth + 1) : undefined,
+		(current, _depth, folded) => {
+			const children = folded ?? []
+			return current.category === 'document'
+				? handlers.document(current, children)
+				: current.category === 'element'
+					? handlers.element(current, children)
+					: current.category === 'text'
+						? handlers.text(current, children)
+						: current.category === 'comment'
+							? handlers.comment(current, children)
+							: handlers.doctype(current, children)
+		},
+	)
 }
 
 /**
@@ -1247,12 +1272,23 @@ export function foldNode<T>(node: HTMLNode, handlers: HTMLHandlerMap<T>): T {
  * @remarks
  * The handler receives children after their rewrites. A subtree whose descendants and
  * own handler result are unchanged retains its original reference. Descent stops at
- * {@link MAX_DEPTH}; the capped subtree passes through unchanged.
+ * {@link MAX_DEPTH}; the capped subtree passes through unchanged. A container reached a
+ * second time is handed to the handler with no children.
  *
  * @param document - The document to rewrite
  * @param rewrite - The bottom-up rewrite handler
  * @returns The rewritten document and its operation-owned derivations; the input document
  * and an empty map if rewriting throws
+ *
+ * @example
+ * ```ts
+ * import { parseDocument, renderHTML, rewriteDocument } from '@orkestrel/html'
+ *
+ * const [shouted] = rewriteDocument(parseDocument('<p>hi</p>'), (node) =>
+ *   node.category === 'text' ? { category: 'text', value: node.value.toUpperCase() } : node,
+ * )
+ * renderHTML(shouted) // '<p>HI</p>'
+ * ```
  */
 export function rewriteDocument(
 	document: HTMLDocument,
@@ -1261,82 +1297,39 @@ export function rewriteDocument(
 	const origins: HTMLOrigin[] = []
 	const outputs = new Map<HTMLNode, HTMLNode>()
 	const outcome = attempt((): HTMLDerivation<HTMLDocument> => {
-		const stack: Array<{
-			readonly node: HTMLNode
-			readonly depth: number
-			readonly expanded: boolean
-			readonly count: number
-		}> = [{ node: document, depth: -1, expanded: false, count: 0 }]
-		const values: HTMLNode[] = []
-		const visited = new WeakSet<object>()
-		while (stack.length > 0) {
-			const frame = stack.pop()
-			if (frame === undefined) continue
-			const current = frame.node
-			if (!frame.expanded) {
-				if (visited.has(current)) {
-					stack.push({ ...frame, expanded: true, count: 0 })
-					continue
-				}
-				visited.add(current)
-				if (current.category !== 'document' && frame.depth >= MAX_DEPTH) {
-					values.push(current)
-					continue
-				}
-				const children =
-					current.category === 'document' || current.category === 'element'
-						? Iterator.from(current.children)
-								.filter((child) => child !== undefined)
-								.toArray()
-						: []
-				stack.push({ ...frame, expanded: true, count: children.length })
-				const depth = current.category === 'document' ? 0 : frame.depth + 1
-				const length = children.length
-				for (const offset of Array.from({ length }).keys()) {
-					const index = length - offset - 1
-					const child = children[index]
-					if (child !== undefined) {
-						stack.push({ node: child, depth, expanded: false, count: 0 })
-					}
-				}
-				continue
-			}
-			const children =
-				frame.count === 0 ? [] : values.splice(values.length - frame.count, frame.count)
-			const changed =
-				(current.category === 'document' || current.category === 'element') &&
-				(children.length !== current.children.length ||
-					children.some((child, index) => child !== current.children[index]))
-			const candidate: HTMLNode =
-				changed && current.category === 'document'
-					? { category: 'document', children }
-					: changed && current.category === 'element'
-						? {
-								category: 'element',
-								name: current.name,
-								attributes: current.attributes,
-								children,
-							}
-						: current
-			if (candidate !== current) origins.push([candidate, current])
-			const rewritten = rewrite(candidate)
-			const source = outputs.get(rewritten)
-			if (source === undefined) outputs.set(rewritten, current)
-			else if (source !== current) origins.push([rewritten, undefined])
-			if (rewritten !== candidate) origins.push([rewritten, current])
-			if (stack.length === 0) {
-				return [
-					rewritten.category === 'document'
-						? rewritten
-						: candidate.category === 'document'
-							? candidate
-							: document,
-					resolveDerivations(origins),
-				]
-			}
-			values.push(rewritten)
-		}
-		return [document, resolveDerivations(origins)]
+		const root = reduceNodes<number, HTMLNode>(
+			document,
+			-1,
+			(current, depth) =>
+				current.category === 'document' ? 0 : depth < MAX_DEPTH ? depth + 1 : undefined,
+			(current, depth, rebuilt) => {
+				if (current.category !== 'document' && depth >= MAX_DEPTH) return current
+				const children = rebuilt ?? []
+				const changed =
+					(current.category === 'document' || current.category === 'element') &&
+					(children.length !== current.children.length ||
+						children.some((child, index) => child !== current.children[index]))
+				const candidate: HTMLNode =
+					changed && current.category === 'document'
+						? { category: 'document', children }
+						: changed && current.category === 'element'
+							? {
+									category: 'element',
+									name: current.name,
+									attributes: current.attributes,
+									children,
+								}
+							: current
+				if (candidate !== current) origins.push([candidate, current])
+				const rewritten = rewrite(candidate)
+				const source = outputs.get(rewritten)
+				if (source === undefined) outputs.set(rewritten, current)
+				else if (source !== current) origins.push([rewritten, undefined])
+				if (rewritten !== candidate) origins.push([rewritten, current])
+				return depth === -1 && rewritten.category !== 'document' ? candidate : rewritten
+			},
+		)
+		return [root.category === 'document' ? root : document, resolveDerivations(origins)]
 	})
 	return outcome.success ? outcome.value : [document, new Map()]
 }
@@ -1349,29 +1342,48 @@ export function rewriteDocument(
  * text nodes side by side - a shape the parser never produces, and one that would make a
  * document disagree with its own reparsed serialization. Adjacent text nodes are joined
  * into one and an empty text node is dropped; every other node passes through untouched.
+ * A list with nothing to join or drop is returned as it was passed.
  *
  * @param children - The rebuilt sibling list
  * @returns The list with adjacent text joined and empty text removed
+ *
+ * @example
+ * ```ts
+ * import { mergeText } from '@orkestrel/html'
+ *
+ * mergeText([
+ *   { category: 'text', value: 'one ' },
+ *   { category: 'text', value: '' },
+ *   { category: 'text', value: 'two' },
+ * ]) // [{ category: 'text', value: 'one two' }]
+ * ```
  */
 export function mergeText(children: readonly HTMLNode[]): readonly HTMLNode[] {
 	const outcome = attempt((): readonly HTMLNode[] => {
-		const nodes = Iterator.from(children)
-			.filter(
-				(child) => child !== undefined && (child.category !== 'text' || child.value.length > 0),
-			)
-			.toArray()
+		const read = [...Iterator.from(children)]
+		const nodes = read.filter(
+			(child) => child !== undefined && (child.category !== 'text' || child.value.length > 0),
+		)
 		const starts = nodes.flatMap((node, index) =>
 			node.category === 'text' && nodes[index - 1]?.category === 'text' ? [] : [index],
 		)
-		return starts.map((start, index): HTMLNode => {
-			const group = nodes.slice(start, starts[index + 1])
-			const first = group[0]
-			if (first === undefined) throw new Error('Missing sibling')
-			if (first.category !== 'text' || group.length === 1) return first
-			return {
-				category: 'text',
-				value: group.map((node) => (node.category === 'text' ? node.value : '')).join(''),
-			}
+		const settled =
+			starts.length === read.length &&
+			read.length === children.length &&
+			children[Symbol.iterator] === Array.prototype[Symbol.iterator]
+		if (settled) return children
+		const ends = new Map(starts.map((start, index) => [start, starts[index + 1] ?? nodes.length]))
+		return nodes.flatMap((node, index): readonly HTMLNode[] => {
+			const end = ends.get(index)
+			if (end === undefined) return []
+			if (node.category !== 'text' || end - index === 1) return [node]
+			const run = nodes.slice(index, end)
+			return [
+				{
+					category: 'text',
+					value: run.map((text) => (text.category === 'text' ? text.value : '')).join(''),
+				},
+			]
 		})
 	})
 	return outcome.success ? outcome.value : children
@@ -1384,21 +1396,38 @@ export function mergeText(children: readonly HTMLNode[]): readonly HTMLNode[] {
  * Every run of whitespace becomes one space and edge whitespace is kept, because the space
  * between `<b>one</b>` and `<i>two</i>` is a word boundary rather than decoration. Applying
  * this at the element that keeps the text - never at one being unwrapped - is what leaves a
- * `pre` or `code` body verbatim while the surrounding prose collapses.
+ * `pre` or `code` body verbatim while the surrounding prose collapses. A list with no run
+ * to collapse is returned as it was passed, with an empty derivation map.
  *
  * @param children - The sibling list whose text children are collapsed
  * @returns The collapsed list and its operation-owned derivations
+ *
+ * @example
+ * ```ts
+ * import { collapseText } from '@orkestrel/html'
+ *
+ * const [children] = collapseText([{ category: 'text', value: ' one \n two ' }])
+ * children // [{ category: 'text', value: ' one two ' }]
+ * ```
  */
 export function collapseText(children: readonly HTMLNode[]): HTMLDerivation<readonly HTMLNode[]> {
 	const outcome = attempt((): HTMLDerivation<readonly HTMLNode[]> => {
-		const entries = Iterator.from(children)
+		const read = [...Iterator.from(children)]
+		const settled =
+			read.length === children.length &&
+			children[Symbol.iterator] === Array.prototype[Symbol.iterator] &&
+			read.every(
+				(child) =>
+					child !== undefined && (child.category !== 'text' || !/[^\S ]|\s\s/.test(child.value)),
+			)
+		if (settled) return [children, new Map()]
+		const entries = read
 			.filter((child) => child !== undefined)
 			.map((child): readonly [HTMLNode, HTMLNode | undefined] =>
 				child.category === 'text'
 					? [{ category: 'text', value: child.value.replace(/\s+/g, ' ') }, child]
 					: [child, undefined],
 			)
-			.toArray()
 		return [
 			entries.map(([node]) => node),
 			new Map(entries.filter(([, source]) => source !== undefined)),
@@ -1419,20 +1448,26 @@ export function collapseText(children: readonly HTMLNode[]): HTMLDerivation<read
  * @param document - The document to re-root
  * @param names - The candidate region element names, most specific first
  * @returns The re-rooted document and its operation-owned derivations
+ *
+ * @example
+ * ```ts
+ * import { extractRegion, parseDocument, renderHTML } from '@orkestrel/html'
+ *
+ * const [region] = extractRegion(parseDocument('<nav>x</nav><main><p>Keep</p></main>'), ['main'])
+ * renderHTML(region) // '<p>Keep</p>'
+ * ```
  */
 export function extractRegion(
 	document: HTMLDocument,
 	names: readonly string[],
 ): HTMLDerivation<HTMLDocument> {
 	const outcome = attempt((): HTMLDerivation<HTMLDocument> => {
+		const elements = walkNodes(document)
+			.filter((node): node is ElementNode => node.category === 'element')
+			.toArray()
 		for (const name of names) {
 			const expected = name.toLowerCase()
-			const matches = walkNodes(document)
-				.filter((node): node is ElementNode => {
-					return node.category === 'element' && node.name.toLowerCase() === expected
-				})
-				.take(2)
-				.toArray()
+			const matches = elements.filter((element) => element.name.toLowerCase() === expected)
 			const region = matches[0]
 			if (matches.length === 1 && region !== undefined) {
 				const rooted: HTMLDocument = { category: 'document', children: region.children }
@@ -1456,14 +1491,25 @@ export function extractRegion(
  * children already pruned and flattened, so keeping a node needs no reconstruction and a
  * subtree nothing changed keeps its reference. The root is handled last and its handler is
  * expected to return the rebuilt document; a result that is not one is treated as the new
- * root's children. Descent stops at {@link MAX_DEPTH}: a node at the cap is handed no
- * children, so a policy can never keep content it was unable to inspect - safety over
- * fidelity, and the same cap {@link foldNode} folds against.
+ * root's children. An element at nesting level {@link MAX_DEPTH}, counting a document's
+ * child as level 1 and the deepest level the parser builds, is handed no children, so the
+ * overflow content the parser appends there is never kept. A container reached a second
+ * time is handed no children either.
  *
  * @param document - The document to rebuild
  * @param prune - The bottom-up handler mapping one node to the nodes that replace it
  * @returns The rebuilt document and its operation-owned derivations, or an empty document
  * and empty map if pruning throws
+ *
+ * @example
+ * ```ts
+ * import { parseDocument, pruneDocument, renderHTML } from '@orkestrel/html'
+ *
+ * const [pruned] = pruneDocument(parseDocument('<p>Keep<!-- drop --></p>'), (node) =>
+ *   node.category === 'comment' ? [] : [node],
+ * )
+ * renderHTML(pruned) // '<p>Keep</p>'
+ * ```
  */
 export function pruneDocument(
 	document: HTMLDocument,
@@ -1471,88 +1517,51 @@ export function pruneDocument(
 ): HTMLDerivation<HTMLDocument> {
 	const origins: HTMLOrigin[] = []
 	const outcome = attempt((): HTMLDerivation<HTMLDocument> => {
-		const stack: Array<{
-			readonly node: HTMLNode
-			readonly depth: number
-			readonly expanded: boolean
-			readonly count: number
-		}> = [{ node: document, depth: -1, expanded: false, count: 0 }]
-		const results: Array<readonly HTMLNode[]> = []
-		const visited = new WeakSet<object>()
-		while (stack.length > 0) {
-			const frame = stack.pop()
-			if (frame === undefined) continue
-			const current = frame.node
-			if (!frame.expanded) {
-				if (visited.has(current)) {
-					stack.push({ ...frame, expanded: true, count: 0 })
-					continue
-				}
-				visited.add(current)
-				const children =
-					frame.depth < MAX_DEPTH &&
-					(current.category === 'document' || current.category === 'element')
-						? Iterator.from(current.children)
-								.filter((child) => child !== undefined)
-								.toArray()
-						: []
-				stack.push({ ...frame, expanded: true, count: children.length })
-				const depth = current.category === 'document' ? 0 : frame.depth + 1
-				const length = children.length
-				for (const offset of Array.from({ length }).keys()) {
-					const index = length - offset - 1
-					const child = children[index]
-					if (child !== undefined) {
-						stack.push({ node: child, depth, expanded: false, count: 0 })
+		const replacements = reduceNodes<number, readonly HTMLNode[]>(
+			document,
+			0,
+			(current, level) =>
+				level < MAX_DEPTH ? (current.category === 'document' ? 1 : level + 1) : undefined,
+			(current, _level, groups) => {
+				const children = (groups ?? []).flatMap((group) => [...Iterator.from(group)])
+				const changed =
+					(current.category === 'document' || current.category === 'element') &&
+					(children.length !== current.children.length ||
+						children.some((child, index) => child !== current.children[index]))
+				const candidate: HTMLNode =
+					changed && current.category === 'document'
+						? { category: 'document', children }
+						: changed && current.category === 'element'
+							? {
+									category: 'element',
+									name: current.name,
+									attributes: current.attributes,
+									children,
+								}
+							: current
+				if (candidate !== current) origins.push([candidate, current])
+				const replaced = prune(candidate)
+				if (replaced.length === 1) {
+					const replacement = replaced[0]
+					const child =
+						replacement !== undefined &&
+						(candidate.category === 'document' || candidate.category === 'element') &&
+						candidate.children.includes(replacement)
+					if (replacement !== undefined && replacement !== candidate && !child) {
+						origins.push([replacement, current])
 					}
 				}
-				continue
-			}
-			const pruned =
-				frame.count === 0 ? [] : results.splice(results.length - frame.count, frame.count)
-			const children = Iterator.from(pruned)
-				.flatMap((group) => Iterator.from(group))
-				.toArray()
-			const changed =
-				(current.category === 'document' || current.category === 'element') &&
-				(children.length !== current.children.length ||
-					children.some((child, index) => child !== current.children[index]))
-			const candidate: HTMLNode =
-				changed && current.category === 'document'
-					? { category: 'document', children }
-					: changed && current.category === 'element'
-						? {
-								category: 'element',
-								name: current.name,
-								attributes: current.attributes,
-								children,
-							}
-						: current
-			if (candidate !== current) origins.push([candidate, current])
-			const replacements = prune(candidate)
-			if (replacements.length === 1) {
-				const replacement = replacements[0]
-				const child =
-					replacement !== undefined &&
-					(candidate.category === 'document' || candidate.category === 'element') &&
-					candidate.children.includes(replacement)
-				if (replacement !== undefined && replacement !== candidate && !child) {
-					origins.push([replacement, current])
-				}
-			}
-			if (stack.length === 0) {
-				const root = replacements[0]
-				if (root !== undefined && root.category === 'document') {
-					return [root, resolveDerivations(origins)]
-				}
-				const rest = Iterator.from(replacements)
-					.filter((node) => node.category !== 'document')
-					.toArray()
-				return [{ category: 'document', children: rest }, resolveDerivations(origins)]
-			}
-			results.push(replacements)
+				return replaced
+			},
+		)
+		const root = replacements[0]
+		if (root !== undefined && root.category === 'document') {
+			return [root, resolveDerivations(origins)]
 		}
-		return [{ category: 'document', children: [] }, resolveDerivations(origins)]
+		const rest = Iterator.from(replacements)
+			.filter((node) => node.category !== 'document')
+			.toArray()
+		return [{ category: 'document', children: rest }, resolveDerivations(origins)]
 	})
 	return outcome.success ? outcome.value : [{ category: 'document', children: [] }, new Map()]
 }

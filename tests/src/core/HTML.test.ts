@@ -37,6 +37,7 @@ import {
 	buildHTMLSanitizerCorpus,
 	buildHostileHTMLAllowlists,
 	buildShadowedHTMLAllowlist,
+	buildNestedHTMLSource,
 	hasAdjacentHTMLText,
 	mutateHTMLPolicyCollections,
 	restoreHTMLPolicyCollections,
@@ -1143,5 +1144,51 @@ describe('HTML - distill', () => {
 
 	it('stays total over a hostile deep AST', () => {
 		expect(() => new HTML(buildDeepHTMLDocument(MAX_DEPTH + 200)).distill()).not.toThrow()
+	})
+})
+
+// D4. The parser builds elements up to level MAX_DEPTH, counting a document's child as level 1,
+// and appends every later construct to that element as text; read on bec4eac, the audit's tail
+// lands as one text child of the level-64 `div`, `visible` included.
+describe('content past the deepest parsed level', () => {
+	const tail =
+		'visible<div hidden>HIDDEN-TEXT</div><script>SCRIPT-SOURCE()</script>' +
+		'<noscript>NOSCRIPT-TEXT</noscript><nav>NAV-TEXT</nav>'
+	const hidden = ['visible', 'HIDDEN-TEXT', 'SCRIPT-SOURCE()', 'NOSCRIPT-TEXT', 'NAV-TEXT']
+
+	it('keeps none of the overflow text through sanitize or distill', () => {
+		const page = new HTML(buildNestedHTMLSource(MAX_DEPTH, tail))
+		expect(renderText(page.document)).toBe(hidden.join(''))
+		const clean = page.sanitize()
+		const content = page.distill()
+		expect(renderText(clean.document)).toBe('')
+		expect(renderHTML(clean.document)).toBe(
+			`${'<div>'.repeat(MAX_DEPTH)}${'</div>'.repeat(MAX_DEPTH)}`,
+		)
+		expect(renderHTML(content.document)).toBe('')
+		expect(hidden.filter((text) => JSON.stringify(clean.document).includes(text))).toEqual([])
+		expect(hidden.filter((text) => JSON.stringify(content.document).includes(text))).toEqual([])
+	})
+
+	it('returns the first sanitize document from a second sanitize', () => {
+		const clean = new HTML(buildNestedHTMLSource(MAX_DEPTH, tail)).sanitize()
+		expect(clean.sanitize().document).toEqual(clean.document)
+		expect(clean.distill().distill().document).toEqual(clean.distill().document)
+	})
+
+	it.for([
+		{ depth: 62, text: 'leaf', image: true },
+		{ depth: 63, text: 'leaf', image: true },
+		{ depth: 64, text: '', image: false },
+		{ depth: 65, text: '', image: false },
+	])('reads depth row $depth as the level rule states', ({ depth, text, image }) => {
+		const leaf = new HTML(buildNestedHTMLSource(depth, 'leaf'))
+		expect(renderText(leaf.sanitize().document)).toBe(text)
+		expect(renderText(leaf.distill().document)).toBe(text)
+		const pixel = new HTML(
+			buildNestedHTMLSource(depth, '<img src="https://tracker.example.test/p.gif" alt="x">'),
+		)
+		const widened = pixel.sanitize({ attributes: [...SAFE_ATTRIBUTES, 'src'] })
+		expect(renderHTML(widened.document).includes('tracker.example.test')).toBe(image)
 	})
 })

@@ -143,7 +143,9 @@ export class HTML implements HTMLInterface {
 	/**
 	 * Rewrites the AST bottom-up (copy-on-write) and returns a new {@link HTML}. A rewrite
 	 * that returns its node unchanged shares that subtree instead of copying it, so an
-	 * identity rewrite copies no node.
+	 * identity rewrite copies no node. A rewrite that returns one document or element for two
+	 * positions builds a document {@link isHTMLDocument} refuses, because every container holds
+	 * one position; a shared text, comment, or doctype leaf stays valid.
 	 *
 	 * @param rewrite - The bottom-up node rewrite
 	 * @returns A new handle over the rewritten document

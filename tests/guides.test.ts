@@ -77,6 +77,7 @@ await new GuideCommand({
 		isTextNode,
 		isVoidElement,
 		lowercaseASCII,
+		MAX_DEPTH,
 		mergeText,
 		normalizeSource,
 		parseDocument,
@@ -84,6 +85,7 @@ await new GuideCommand({
 		parseStartTag,
 		projectSpan,
 		pruneDocument,
+		reduceNodes,
 		REGION_ELEMENTS,
 		renderHTML,
 		renderHTMLPart,
@@ -495,6 +497,39 @@ await new GuideCommand({
 			expect(renderHTML(createHTML(renderHTML(clean)).sanitize().document)).toBe(renderHTML(clean))
 		})
 
+		it('drops content past the deepest parsed level and refuses a container at two positions', () => {
+			const tail = 'visible<script>steal()</script><div hidden>secret</div>'
+			const deep = createHTML(`${'<div>'.repeat(MAX_DEPTH)}${tail}${'</div>'.repeat(MAX_DEPTH)}`)
+			expect(renderText(deep.document)).toBe('visiblesteal()secret')
+			expect(renderText(deep.sanitize().document)).toBe('')
+			expect(renderText(deep.distill().document)).toBe('')
+			const shallow = createHTML(
+				`${'<div>'.repeat(MAX_DEPTH - 2)}${tail}${'</div>'.repeat(MAX_DEPTH - 2)}`,
+			)
+			expect(renderText(shallow.sanitize().document)).toBe('visible\nsecret')
+			expect(renderText(shallow.distill().document)).toBe('visible')
+
+			const text: HTMLNode = { category: 'text', value: 'again' }
+			const element: HTMLNode = { category: 'element', name: 'b', attributes: [], children: [] }
+			expect(isHTMLNode({ category: 'document', children: [text, text] })).toBe(true)
+			expect(isHTMLNode({ category: 'document', children: [element, element] })).toBe(false)
+			const children: HTMLNode[] = []
+			const paragraph: HTMLNode = { category: 'element', name: 'p', attributes: [], children }
+			children.push(paragraph)
+			expect(isHTMLNode(paragraph)).toBe(false)
+			expect(renderHTML(paragraph)).toBe('<p><p></p></p>')
+
+			expect(
+				reduceNodes(
+					parseDocument('<p>one <b>two</b></p>'),
+					0,
+					(_node, depth) => depth + 1,
+					(_node, _depth, folded: readonly number[] | undefined) =>
+						(folded ?? []).reduce((sum, value) => sum + value, 1),
+				),
+			).toBe(5)
+		})
+
 		it('answers the README usage and start-tag fences with the values they claim', () => {
 			const page = createHTML(
 				'<nav>Menu</nav><main><h1>Title</h1><p>Read the <a href="/b">guide</a>.</p></main>',
@@ -620,6 +655,10 @@ await new GuideCommand({
 				'const clean = page.sanitize().document',
 				'renderHTML(createHTML(clean).sanitize().document) === renderHTML(clean) // true',
 				'renderHTML(createHTML(renderHTML(clean)).sanitize().document) === renderHTML(clean) // true',
+				'the element at level `MAX_DEPTH` keeps no children, so a `script` body or a `hidden` region the parser flattened there never survives as text.',
+				'The element at nesting level `MAX_DEPTH`, the deepest level the parser builds, keeps no children, so a region the parser flattened into text there is dropped rather than kept as prose.',
+				'A document or element reached a second time, through a cycle or a second parent, is refused; a text, comment, or doctype leaf can sit at several positions.',
+				'Reduces an HTML node bottom-up over an iterative post-order walk, the one spine every tree pass folds on.',
 			]
 			expect(claims.filter((claim) => !guideText.includes(claim))).toEqual([])
 		})

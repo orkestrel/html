@@ -2,6 +2,7 @@ import type { ElementNode, HTMLDocument, HTMLHandlerMap, HTMLNode, HTMLStartTag 
 import {
 	MAX_DEPTH,
 	NAMED_ENTITIES,
+	REGION_ELEMENTS,
 	SAFE_ATTRIBUTES,
 	SAFE_URL_SCHEMES,
 	attributeOf,
@@ -15,6 +16,7 @@ import {
 	foldNode,
 	isBlockElement,
 	isEmptyElement,
+	isHTMLDocument,
 	isLiteralElement,
 	isRawElement,
 	isSafeURL,
@@ -27,6 +29,7 @@ import {
 	projectDepth,
 	projectSpan,
 	pruneDocument,
+	reduceNodes,
 	renderHTML,
 	renderHTMLPart,
 	renderText,
@@ -55,11 +58,28 @@ import {
 	buildDiamondHTMLDocument,
 	buildHTMLEntityURLCorpus,
 	buildHTMLRoundtripCorpus,
+	buildHTMLSpineCorpus,
+	buildNestedHTMLSource,
+	buildRecordingHTMLHandlers,
+	buildRecordingHTMLPrune,
+	buildRecordingHTMLRewrite,
+	buildReversedHTMLDocument,
+	buildSharedHTMLDocument,
 	buildSharedHTMLPreDocument,
+	buildSparseHTMLDocument,
 	buildURLSafetyCorpus,
+	collapseBaselineText,
 	countHTMLChildren,
 	countHTMLLeaf,
+	extractBaselineRegion,
+	foldBaselineNode,
 	hasAdjacentHTMLText,
+	mergeBaselineText,
+	pruneBaselineDocument,
+	renderBaselineHTML,
+	rewriteBaselineDocument,
+	throwHostileHTMLGetter,
+	walkBaselineNodes,
 } from '../../setup.js'
 
 describe('HTML escaping and URL helpers', () => {
@@ -1100,6 +1120,40 @@ describe('mergeText', () => {
 		expect(mergeText([])).toEqual([])
 		expect(mergeText([{ category: 'text', value: '' }])).toEqual([])
 	})
+
+	it('returns its input list itself when nothing joins or drops', () => {
+		const settled: readonly HTMLNode[] = [
+			{ category: 'text', value: 'a' },
+			{ category: 'element', name: 'b', attributes: [], children: [] },
+			{ category: 'text', value: 'c' },
+		]
+		expect(mergeText(settled)).toBe(settled)
+		const empty: readonly HTMLNode[] = []
+		expect(mergeText(empty)).toBe(empty)
+	})
+
+	it('answers every sibling list of the corpora as the bec4eac form does', () => {
+		const lists = buildHTMLSpineCorpus(false).flatMap((document) =>
+			walkNodes(document)
+				.flatMap((node) =>
+					node.category === 'document' || node.category === 'element' ? [node.children] : [],
+				)
+				.toArray(),
+		)
+		const spliced = lists.map((children) =>
+			children.flatMap((child) => (child.category === 'element' ? child.children : [child])),
+		)
+		expect(lists.length).toBeGreaterThan(100)
+		for (const children of [...lists, ...spliced]) {
+			expect(mergeText(children)).toEqual(mergeBaselineText(children))
+			const [collapsed, derivations] = collapseText(children)
+			const [baseline, baselineDerivations] = collapseBaselineText(children)
+			expect(collapsed).toEqual(baseline)
+			expect(collapsed.map((node) => derivations.get(node) ?? node)).toEqual(
+				baseline.map((node) => baselineDerivations.get(node) ?? node),
+			)
+		}
+	})
 })
 
 describe('collapseText', () => {
@@ -1115,6 +1169,23 @@ describe('collapseText', () => {
 		])
 		expect(derivations.get(collapsed[0] ?? element)).toBe(first)
 		expect(derivations.get(collapsed[2] ?? element)).toBe(last)
+	})
+
+	it('returns its input list itself and an empty map when no run collapses', () => {
+		const settled: readonly HTMLNode[] = [
+			{ category: 'text', value: ' a b ' },
+			{ category: 'element', name: 'b', attributes: [], children: [] },
+			{ category: 'text', value: '' },
+		]
+		const [collapsed, derivations] = collapseText(settled)
+		expect(collapsed).toBe(settled)
+		expect(derivations.size).toBe(0)
+		expect(collapseText([{ category: 'text', value: 'a b' }])[0]).toEqual([
+			{ category: 'text', value: 'a b' },
+		])
+		expect(collapseText([{ category: 'text', value: 'a  b' }])[0]).toEqual([
+			{ category: 'text', value: 'a b' },
+		])
 	})
 })
 
@@ -1145,6 +1216,20 @@ describe('extractRegion', () => {
 				},
 			],
 		})
+	})
+
+	it('answers every corpus document and region name as the bec4eac form does', () => {
+		const names = [...REGION_ELEMENTS, 'p', 'div', 'span', 'li', 'td']
+		const documents = [
+			...buildHTMLSpineCorpus(false).filter((document) => isHTMLDocument(document)),
+			buildDeepHTMLDocument(MAX_DEPTH + 40),
+		]
+		for (const document of documents) {
+			for (const name of names) {
+				expect(extractRegion(document, [name])).toEqual(extractBaselineRegion(document, [name]))
+			}
+			expect(extractRegion(document, names)).toEqual(extractBaselineRegion(document, names))
+		}
 	})
 })
 
@@ -1189,29 +1274,40 @@ describe('pruneDocument', () => {
 		})
 	})
 
-	it('stays total and depth-capped over a hostile deep document', () => {
+	it('stays total and stops at level MAX_DEPTH over a hand-built deep document', () => {
 		const document = buildDeepHTMLDocument(MAX_DEPTH + 500)
 		const seen = createRecorder<[HTMLNode]>()
 		const [pruned] = pruneDocument(document, (node) => {
 			seen.handler(node)
 			return [node]
 		})
-		expect(seen.count).toBeLessThanOrEqual(MAX_DEPTH + 2)
 		expect(seen.calls.map(([node]) => node.category)).toEqual([
-			...Array.from({ length: MAX_DEPTH + 1 }, () => 'element'),
+			...Array.from({ length: MAX_DEPTH }, () => 'element'),
 			'document',
 		])
 		expect(pruned.category).toBe('document')
 	})
 
-	it('hands a node at the depth cap no children, so a policy cannot keep what it cannot see', () => {
+	it('hands the element at level MAX_DEPTH no children, so a policy cannot keep what it cannot see', () => {
 		const document = buildDeepHTMLDocument(MAX_DEPTH + 5)
-		const deepest: number[] = []
+		const widths: number[] = []
 		pruneDocument(document, (node) => {
-			if (node.category === 'element') deepest.push(node.children.length)
+			widths.push(node.category === 'element' ? node.children.length : -1)
 			return [node]
 		})
-		expect(deepest[0]).toBe(0)
+		expect(widths).toEqual([0, ...Array.from({ length: MAX_DEPTH - 1 }, () => 1), -1])
+	})
+
+	// Level reading on bec4eac's parser: 64 open `div` tags build elements at levels 1 to 64,
+	// counting a document's child as level 1, and the tail lands as one text child of level 64.
+	it('drops the overflow text the parser appends to its deepest element', () => {
+		const document = parseDocument(buildNestedHTMLSource(MAX_DEPTH, 'visible<b>bold</b>'))
+		const [pruned] = pruneDocument(document, (node) => [node])
+		expect(renderText(document)).toBe('visiblebold')
+		expect(renderText(pruned)).toBe('')
+		expect(renderHTML(pruned)).toBe(`${'<div>'.repeat(MAX_DEPTH)}${'</div>'.repeat(MAX_DEPTH)}`)
+		const shallow = parseDocument(buildNestedHTMLSource(MAX_DEPTH - 1, 'kept'))
+		expect(pruneDocument(shallow, (node) => [node])[0]).toBe(shallow)
 	})
 
 	// The throw originates INSIDE the handler, after it has already kept several nodes, so
@@ -1349,6 +1445,16 @@ describe('renderHTML', () => {
 		}
 	})
 
+	it('renders a hand-built element holding itself with the repeat childless', () => {
+		const children: HTMLNode[] = []
+		const paragraph: ElementNode = { category: 'element', name: 'p', attributes: [], children }
+		children.push(paragraph)
+		expect(renderHTML(paragraph)).toBe('<p><p></p></p>')
+		expect(renderHTML({ category: 'document', children: [paragraph, paragraph] })).toBe(
+			'<p><p></p></p><p></p>',
+		)
+	})
+
 	it('preserves canonical idempotence where renderHTML(parseDocument(renderHTML(d))) equals renderHTML(d)', () => {
 		for (const document of buildHTMLRoundtripCorpus()) {
 			const canonical = renderHTML(document)
@@ -1470,66 +1576,223 @@ describe('AST walkers', () => {
 		expect(renderText(rewritten)).toBe('X\ny')
 	})
 
-	it('keeps all iterative engines total and depth-capped on a hostile deep AST', () => {
+	it('stops every iterative engine at the depth cap on a hand-built deep AST', () => {
 		const document: HTMLDocument = buildDeepHTMLDocument(MAX_DEPTH + 1_000)
-		expect(() => renderHTML(document)).not.toThrow()
-		expect(() => renderText(document)).not.toThrow()
-		expect(() => [...walkNodes(document)]).not.toThrow()
-		expect(() =>
-			foldNode(document, {
-				document: (_node, children) => children.length,
-				element: (_node, children) => children.length,
-				text: () => 1,
-				comment: () => 1,
-				doctype: () => 1,
-			}),
-		).not.toThrow()
-		expect(() => rewriteDocument(document, (node) => node)).not.toThrow()
-		expect([...walkNodes(document)].length).toBeLessThanOrEqual(MAX_DEPTH + 2)
-	})
-
-	it('keeps all iterative engines total on a cyclic adopted AST', () => {
-		const element = buildBranchingHTMLElement('div')
-		const document: HTMLDocument = { category: 'document', children: [element] }
-		expect(() => renderHTML(document)).not.toThrow()
-		expect(() => renderText(document)).not.toThrow()
-		expect(() => [...walkNodes(document)]).not.toThrow()
-		expect(() =>
-			foldNode(document, {
-				document: (_node, folded) => folded.length,
-				element: (_node, folded) => folded.length,
-				text: () => 1,
-				comment: () => 1,
-				doctype: () => 1,
-			}),
-		).not.toThrow()
-		expect(() => rewriteDocument(document, (node) => node)).not.toThrow()
-		expect(() => pruneDocument(document, (node) => [node])).not.toThrow()
-		expect([...walkNodes(document)].length).toBeLessThanOrEqual(3)
-	})
-
-	it('visits a shared diamond graph by node identity instead of by exponential path count', () => {
-		const document = buildDiamondHTMLDocument(MAX_DEPTH)
-		expect(renderHTML(document).length).toBeLessThan(MAX_DEPTH * 32)
-		expect(renderText(document).length).toBeLessThan(MAX_DEPTH * 8)
-		expect([...walkNodes(document)].length).toBeLessThanOrEqual(MAX_DEPTH + 2)
+		const levels = MAX_DEPTH + 1
+		expect(renderHTML(document)).toBe(`${'<div>'.repeat(levels)}${'</div>'.repeat(levels)}`)
+		expect(renderText(document)).toBe('')
+		expect(
+			walkNodes(document)
+				.map((node) => node.category)
+				.toArray(),
+		).toEqual(['document', ...Array.from({ length: levels }, () => 'element')])
 		expect(
 			foldNode(document, {
-				document: (_node, folded) => 1 + folded.reduce((sum, value) => sum + value, 0),
-				element: (_node, folded) => 1 + folded.reduce((sum, value) => sum + value, 0),
-				text: () => 1,
-				comment: () => 1,
-				doctype: () => 1,
+				document: (_node, children) => Math.max(0, ...children),
+				element: (_node, children) => 1 + Math.max(0, ...children),
+				text: () => 1_000_000,
+				comment: () => 1_000_000,
+				doctype: () => 1_000_000,
 			}),
-		).toBeLessThanOrEqual(MAX_DEPTH * 3)
-		expect(() => rewriteDocument(document, (node) => node)).not.toThrow()
-		expect(() => pruneDocument(document, (node) => [node])).not.toThrow()
+		).toBe(levels)
+		expect(rewriteDocument(document, (node) => node)[0]).toBe(document)
 	})
 
-	it('bounds every renderer on the shared pre-fallback graph', () => {
+	it('renders, walks, folds, rewrites, and prunes a branching cycle with each container expanded once', () => {
+		const element = buildBranchingHTMLElement('div')
+		const document: HTMLDocument = { category: 'document', children: [element] }
+		const rendered = '<div><div></div><div></div></div>'
+		expect(renderHTML(document)).toBe(rendered)
+		expect(renderText(document)).toBe('')
+		expect(
+			walkNodes(document)
+				.map((node) => node.category)
+				.toArray(),
+		).toEqual(['document', 'element', 'element', 'element'])
+		expect(foldNode(document, buildRecordingHTMLHandlers([]))).toBe('document(div(div(),div()))')
+		expect(renderHTML(rewriteDocument(document, (node) => node)[0])).toBe(rendered)
+		expect(renderHTML(pruneDocument(document, (node) => [node])[0])).toBe(rendered)
+	})
+
+	it('expands each container of a census-depth diamond once in every spine', () => {
+		const document = buildDiamondHTMLDocument(MAX_DEPTH)
+		const folds: Array<readonly [HTMLNode, readonly string[]]> = []
+		const handlers = buildRecordingHTMLHandlers(folds)
+		foldNode(document, {
+			...handlers,
+			element: (node, children) => {
+				expect(folds.length).toBeLessThan(2 * MAX_DEPTH + 2)
+				return handlers.element(node, children)
+			},
+		})
+		expect(folds.length).toBe(2 * MAX_DEPTH + 2)
+		expect(folds.filter(([, children]) => children.length === 2).length).toBe(MAX_DEPTH)
+		const rewrites: HTMLNode[] = []
+		rewriteDocument(document, buildRecordingHTMLRewrite(rewrites))
+		expect(rewrites.length).toBe(2 * MAX_DEPTH)
+		const prunes: HTMLNode[] = []
+		pruneDocument(document, buildRecordingHTMLPrune(prunes))
+		expect(prunes.length).toBe(2 * MAX_DEPTH)
+		expect(renderHTML(document)).toBe(
+			Array.from({ length: MAX_DEPTH - 1 }).reduce<string>(
+				(inner) => `<span>${inner}<span></span></span>`,
+				'<span>leafleaf</span>',
+			),
+		)
+		expect(walkNodes(document).toArray().length).toBe(2 * MAX_DEPTH + 2)
+	})
+
+	it('renders the one shared span of the pre-fallback graph in full once and empty after', () => {
 		const count = 4_000
 		const document = buildSharedHTMLPreDocument(count)
-		expect(renderHTML(document).length).toBeLessThan(count * 50)
+		const comments = Array.from({ length: count }, (_, index) => `<!--comment-${index}-->`)
+		expect(renderHTML(document)).toBe(
+			`<pre><span>${comments.join('')}</span></pre>${'<pre><span></span></pre>'.repeat(count - 1)}`,
+		)
 		expect(renderText(document)).toBe('')
+	})
+
+	it('answers foldNode, rewriteDocument, pruneDocument, and renderHTML as the bec4eac forms do, handler calls included', () => {
+		for (const document of buildHTMLSpineCorpus(true)) {
+			expect(renderHTML(document)).toBe(renderBaselineHTML(document))
+			const folds: Array<readonly [HTMLNode, readonly string[]]> = []
+			const baselineFolds: Array<readonly [HTMLNode, readonly string[]]> = []
+			expect(foldNode(document, buildRecordingHTMLHandlers(folds))).toBe(
+				foldBaselineNode(document, buildRecordingHTMLHandlers(baselineFolds)),
+			)
+			expect(folds).toEqual(baselineFolds)
+			const rewrites: HTMLNode[] = []
+			const baselineRewrites: HTMLNode[] = []
+			expect(rewriteDocument(document, buildRecordingHTMLRewrite(rewrites))).toEqual(
+				rewriteBaselineDocument(document, buildRecordingHTMLRewrite(baselineRewrites)),
+			)
+			expect(rewrites).toEqual(baselineRewrites)
+			expect(rewriteDocument(document, (node) => node)[0] === document).toBe(
+				rewriteBaselineDocument(document, (node) => node)[0] === document,
+			)
+		}
+		for (const document of buildHTMLSpineCorpus(false)) {
+			const prunes: HTMLNode[] = []
+			const baselinePrunes: HTMLNode[] = []
+			expect(pruneDocument(document, buildRecordingHTMLPrune(prunes))).toEqual(
+				pruneBaselineDocument(document, buildRecordingHTMLPrune(baselinePrunes)),
+			)
+			expect(prunes).toEqual(baselinePrunes)
+			expect(pruneDocument(document, (node) => [node])[0] === document).toBe(
+				pruneBaselineDocument(document, (node) => [node])[0] === document,
+			)
+		}
+	})
+
+	it('reads children through a replaced iterator and skips holes as the bec4eac forms do', () => {
+		const reversed = buildReversedHTMLDocument()
+		expect(renderHTML(reversed)).toBe('<!--c-->b<p>a</p>')
+		expect(foldNode(reversed, buildRecordingHTMLHandlers([]))).toBe(
+			'document(comment:c,text:b,p(text:a))',
+		)
+		const sparse = buildSparseHTMLDocument()
+		expect(renderHTML(sparse)).toBe('a<b>c</b>')
+		expect(foldNode(sparse, buildRecordingHTMLHandlers([]))).toBe('document(text:a,b(text:c))')
+		expect(renderHTML(pruneDocument(sparse, (node) => [node])[0])).toBe('a<b>c</b>')
+		const holes = buildSparseHTMLDocument().children
+		const [widened] = pruneDocument(parseDocument('<i>x</i>'), (node) =>
+			node.category === 'element' ? holes : [node],
+		)
+		expect(widened.children.length).toBe(5)
+		expect(widened).toEqual(
+			pruneBaselineDocument(parseDocument('<i>x</i>'), (node) =>
+				node.category === 'element' ? holes : [node],
+			)[0],
+		)
+	})
+
+	it('hands foldNode handlers an empty child list, never undefined, at the cap and on a repeat', () => {
+		const lists: unknown[] = []
+		foldNode(
+			{ category: 'document', children: [buildBranchingHTMLElement('p')] },
+			{
+				document: (_node, children) => lists.push(children),
+				element: (_node, children) => lists.push(children),
+				text: (_node, children) => lists.push(children),
+				comment: (_node, children) => lists.push(children),
+				doctype: (_node, children) => lists.push(children),
+			},
+		)
+		expect(lists).toEqual([[], [], [1, 2], [3]])
+		const capped: unknown[] = []
+		foldNode(buildDeepHTMLDocument(MAX_DEPTH + 2), {
+			document: (_node, children) => capped.push(children),
+			element: (_node, children) => capped.push(children),
+			text: (_node, children) => capped.push(children),
+			comment: (_node, children) => capped.push(children),
+			doctype: (_node, children) => capped.push(children),
+		})
+		expect(capped[0]).toEqual([])
+	})
+
+	it('`walkNodes` yields the bec4eac order on every document holding each node at one position', () => {
+		const documents = [
+			...buildHTMLSpineCorpus(false).filter((document) => isHTMLDocument(document)),
+			buildDeepHTMLDocument(MAX_DEPTH + 40),
+		]
+		expect(documents.length).toBeGreaterThan(40)
+		for (const document of documents) {
+			expect(walkNodes(document).toArray()).toEqual(walkBaselineNodes(document).toArray())
+		}
+	})
+
+	it('`walkNodes` yields a shared leaf at every position and a repeated container unexpanded', () => {
+		expect(
+			walkNodes(buildSharedHTMLDocument())
+				.map((node) => (node.category === 'text' ? node.value : node.category))
+				.toArray(),
+		).toEqual(['document', 'element', 'DONE', 'element', 'DONE', 'element', 'mark', 'element'])
+	})
+
+	it('`rewriteDocument` keeps the rebuilt root when the root rewrite answers a non-document', () => {
+		const document = parseDocument('<p>x</p>')
+		const [rewritten] = rewriteDocument(document, (node): HTMLNode => {
+			if (node.category === 'document') return { category: 'text', value: 'gone' }
+			return node.category === 'text' ? { category: 'text', value: 'X' } : node
+		})
+		expect(renderHTML(rewritten)).toBe('<p>X</p>')
+		const [kept] = rewriteDocument(document, (node): HTMLNode => {
+			if (node.category === 'document') return { category: 'text', value: 'gone' }
+			return node
+		})
+		expect(kept).toBe(document)
+	})
+
+	it('`renderHTML` leaves a raw element unexpanded and reads only its text children', () => {
+		const child: ElementNode = { category: 'element', name: 'b', attributes: [], children: [] }
+		Object.defineProperty(child, 'children', { get: throwHostileHTMLGetter })
+		const script: ElementNode = {
+			category: 'element',
+			name: 'script',
+			attributes: [],
+			children: [{ category: 'text', value: 'a()' }, child],
+		}
+		expect(renderHTML(script)).toBe('<script>a()</script>')
+		expect(renderBaselineHTML(script)).toBe('<script>a()</script>')
+	})
+
+	it('`reduceNodes` hands `step` undefined for an unexpanded container and [] for a leaf', () => {
+		const document = parseDocument('<p>a</p><!--b-->')
+		const seen: Array<readonly [string, number, readonly string[] | undefined]> = []
+		const result = reduceNodes<number, string>(
+			document,
+			0,
+			(_node, level) => (level < 1 ? level + 1 : undefined),
+			(node, level, children) => {
+				seen.push([node.category, level, children])
+				return `${node.category}[${(children ?? ['-']).join(',')}]`
+			},
+		)
+		expect(result).toBe('document[element[-],comment[]]')
+		expect(seen).toEqual([
+			['element', 1, undefined],
+			['comment', 1, []],
+			['document', 0, ['element[-]', 'comment[]']],
+		])
 	})
 })
