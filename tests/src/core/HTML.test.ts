@@ -1438,6 +1438,17 @@ describe('HTML - distill', () => {
 		])
 	})
 
+	// The floor's answer `https://xéy/` resolves to its ASCII host, so the written value stands.
+	it('keeps the written value where the floor answer resolves elsewhere', () => {
+		const base = 'https://example.test/'
+		const once = new HTML('<p><a href="https://x&EAcute;y/">x</a></p>').distill({ base })
+		expect(renderHTML(once.document)).toBe('<p><a href="https://x&amp;EAcute;y/">x</a></p>')
+		expect(isDeepStrictEqual(once.distill({ base }).document, once.document)).toBe(true)
+		expect(renderHTML(new HTML('<p><a href="/café">x</a></p>').distill({ base }).document)).toBe(
+			'<p><a href="https://example.test/caf%C3%A9">x</a></p>',
+		)
+	})
+
 	// F2. Row Q1.6 keeps text beneath `pre` and `code` literal, so an unwrapped block there adds no space.
 	it('pads no unwrapped block beneath a pre or code element', () => {
 		const sources = [
@@ -1457,6 +1468,24 @@ describe('HTML - distill', () => {
 			' <pre>x</pre> ',
 		])
 		expect(renderText(new HTML('<pre><div>x</div></pre>').distill().document)).toBe('x')
+	})
+
+	// An unwrapped `pre` or `code` keeps no text literal, so the blocks beneath it pad as anywhere else.
+	it('pads the blocks beneath a pre or code element that elements unwraps', () => {
+		const sources = [
+			'<pre><div>a</div><div>b</div></pre>',
+			'<code><div>a</div><div>b</div></code>',
+			'<pre><code><div>a</div><div>b</div></code></pre>',
+		]
+		expect(
+			sources.map((source) => renderHTML(new HTML(source).distill({ elements: ['p'] }).document)),
+		).toEqual([' a b ', ' a b ', ' a b '])
+		expect(
+			renderHTML(
+				new HTML('<pre><code><div>a</div><div>b</div></code></pre>').distill({ elements: ['code'] })
+					.document,
+			),
+		).toBe(' <code>ab</code> ')
 	})
 })
 

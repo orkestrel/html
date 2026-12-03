@@ -33,6 +33,7 @@ import {
 	mergeText,
 	pruneDocument,
 	resolveAttributes,
+	resolveURL,
 	renderHTML,
 	rewriteDocument,
 	sanitizeAttributes,
@@ -283,12 +284,13 @@ export class HTML implements HTMLInterface {
 	 * document is re-rooted at its single `main`, or failing that its single `article`, when
 	 * exactly one exists; everything outside `elements` is unwrapped to its children, with one
 	 * space at each edge of an unwrapped `BLOCK_ELEMENTS` member that has children and sits
-	 * beneath no `pre` or `code` element, so its words stay apart; an attribute-free element
-	 * wrapping only its own kind collapses, an empty element other than a void element, `td`,
-	 * or `th` is dropped, and every URL attribute is resolved against `base` when one is given,
-	 * writing the value `sanitizeURL` answers for the resolved URL, or the written value when
-	 * `sanitizeURL` refuses it; and finally whitespace collapses to single
-	 * spaces in every text node outside a `pre` or `code` element, at any depth beneath it.
+	 * beneath no `pre` or `code` element that `elements` keeps, so its words stay apart; an
+	 * attribute-free element wrapping only its own kind collapses, an empty element other than a
+	 * void element, `td`, or `th` is dropped, and every URL attribute is resolved against `base`
+	 * when one is given, writing the value `sanitizeURL` answers for the resolved URL when that
+	 * value resolves to itself, or the written value otherwise; and finally whitespace collapses
+	 * to single spaces in every text node outside a kept `pre` or `code` element, at any depth
+	 * beneath it.
 	 * The result is a pruned {@link HTMLInterface}, never a string: rendering stays a
 	 * downstream choice, and distilling it again with the same options returns it unchanged.
 	 *
@@ -319,14 +321,14 @@ export class HTML implements HTMLInterface {
 			const [rootedDocument, regionDerivations] = extractRegion(clean.document, REGION_ELEMENTS)
 			// Keys ancestry by attribute list: `sanitize` writes one per element, and a rebuilt candidate keeps it.
 			const beneath = new Set(
-				Iterator.from(this.#findLiteralNodes(rootedDocument)).flatMap((node) =>
+				Iterator.from(this.#findLiteralNodes(rootedDocument, elements)).flatMap((node) =>
 					node.category === 'element' ? [node.attributes] : [],
 				),
 			)
 			const [contentDocument, contentDerivations] = pruneDocument(rootedDocument, (node) =>
 				this.#keepContent(node, elements, base, beneath),
 			)
-			const literal = this.#findLiteralNodes(contentDocument)
+			const literal = this.#findLiteralNodes(contentDocument, elements)
 			const [collapsedDocument, collapseDerivations] = rewriteDocument(contentDocument, (node) =>
 				node.category === 'text' && !literal.has(node) && /[^\S ]|\s\s/.test(node.value)
 					? { category: 'text', value: node.value.replace(/\s+/g, ' ') }
@@ -395,11 +397,11 @@ export class HTML implements HTMLInterface {
 		)
 	}
 
-	// Collects every node beneath a `pre` or `code` element; a nested one is already a member.
-	#findLiteralNodes(document: HTMLDocument): ReadonlySet<HTMLNode> {
+	// Collects every node beneath a `pre` or `code` element that `elements` keeps; a nested one is already a member.
+	#findLiteralNodes(document: HTMLDocument, elements: ReadonlySet<string>): ReadonlySet<HTMLNode> {
 		const literal = new Set<HTMLNode>()
 		for (const node of walkNodes(document)) {
-			if (node.category !== 'element' || literal.has(node)) continue
+			if (node.category !== 'element' || literal.has(node) || !elements.has(node.name)) continue
 			if (node.name !== 'pre' && node.name !== 'code') continue
 			for (const inner of walkNodes(node)) if (inner !== node) literal.add(inner)
 		}
@@ -501,13 +503,16 @@ export class HTML implements HTMLInterface {
 		return [kept]
 	}
 
-	// Writes the floor's answer for each resolved URL attribute, or the written value where the floor refuses it.
+	// Writes the floor's answer for each resolved URL attribute when it resolves to itself, else the written value.
 	#resolveContentURLs(node: ElementNode, base: string): readonly HTMLAttribute[] {
 		return resolveAttributes(node, base).map((attribute, index) => {
 			const written = node.attributes[index]?.value
 			if (written === undefined || attribute.value === written) return attribute
 			const value = sanitizeURL(attribute.value ?? '', SAFE_URL_SCHEMES)
-			return { name: attribute.name, value: value === '' ? written : value }
+			return {
+				name: attribute.name,
+				value: value !== '' && resolveURL(value, base) === value ? value : written,
+			}
 		})
 	}
 }
