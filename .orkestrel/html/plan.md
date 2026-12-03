@@ -173,7 +173,15 @@ None recorded.
   - For U5: `src/core/constants.ts` lines 35 to 43 and `guides/html.md` line 55 (the `RAW_ELEMENTS` summary: the body runs to the case-insensitive matching close tag), `src/core/helpers.ts` line 1059 (the `renderHTML` remark on raw bodies holding their close tag), and `guides/html.md` line 240 (every recovery row's test sits in `parsers.test.ts`; the script data clause sits in `HTMLParse.test.ts`).
   - The falsify round rules whether the script-state oracle joins `tests/setup.ts` as a test.
   - Process: U7 wrote `tmp/u7/check.err` through a shell redirection.
-- Next action: accept U4 when it reports, then dispatch U5 and the U6 readings.
+- Accepted: U4 (be9e960, from worktree commit 8c191f0 on e96c75a). D2, Q3, D5, D6, D7 folding, and D8 each go red at e96c75a through a mutant that restores the claim's line and green on be9e960; audit questions 3 and 4 hold (distill pads a non-empty unwrapped block and keeps an empty `td` or `th`); the D9 law reads in its narrowed form over the roundtrip corpus and 400 implied sources. 15 of 16 `mutate.js` probes fail a test, and m03 (the span memo skipped) survives as a speed-only line whose census reads `span()` over every node at 320.8 ms against 1.6 ms on `newsletter` sanitize.
+  - P4: every `span()` answer on sanitized and distilled handles equals the bec4eac eager derivation (8 and 17 inputs excluded, each a D2, Q3, D8, or padding row), and a derived handle resolves nothing before its first `span` call. The constructor reads the parsed span map without copying it, which cost 10.9% to 24.0% of parse on the heavy shapes.
+  - Bar on U4's tree against 0.0.20 (8 rounds, 250,000 and 1,000,000 characters): sanitize reads 1.80 to 2.29 times on `newsletter`, `article`, `unclosed`, and `comments` (bar 1.5) and distill 2.06 to 2.58 (bar 1.75); every other sanitize and distill row reads no slower. `renderText` on `article` and `raw` and `renderHTML` on `text` read below 1 on that tree, which predates U2; the U6 readings take them on the integrated build (`tmp/lane/u4-wt/bar-post-*`).
+  - Chromium reads no live handler and no refused scheme in 10 of 10 D2, Q3, and D5 outputs, where 0.0.20 holds 3 of 10.
+  - Merge: `tests/setup.ts` takes the union of U2's and U4's `@src/core` value imports; every other file merged without conflict, and `npx tsc --noEmit` exits 0 on be9e960.
+  - Gates on be9e960, in the main checkout: waiting in the lane queue.
+  - For U5: `guides/html.md` lines 113, 290, 331, and 733, `README.md` line 75, `src/core/types.ts` lines 338 to 342, 366 to 371, and 404 to 407, and `src/core/helpers.ts` line 234 (the reparse law, the unwrap and empty-element wording, and the doctype sentence).
+  - Process: U4 wrote under `tmp/` with `cp`.
+- Next action: dispatch U5 from `tmp/units/u5-brief.md` and the U6 readings from `tmp/units/u6-readings-brief.md` on the U4 records commit.
 - msg's HTML layer (msg plan § HTML layer) pins `^0.0.21` and relies on the Q3 and Q4 rulings; Q3 to Q6 come from msg's design reconciliation of 2026-12-03.
 
 ## Sequence

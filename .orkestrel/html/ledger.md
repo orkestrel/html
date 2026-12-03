@@ -14,3 +14,4 @@
 | 2026-12-03 | U2: renderer sides of D1, D3, D7, Q5, and D11, the literal render, `renderText` growth on `text`, `HTMLTextMode` | opus, Claude Opus 5.5, objective lane | d63f339 |
 | 2026-12-03 | Ruling: D12, the script data escape states, opens row Q1.14 and unit U7 | Orchestrator, Claude Opus 5.5 | this plan |
 | 2026-12-03 | U7: D12, the WHATWG script data states in `findRawClose` and the raw render | opus, Claude Opus 5.5, objective lane | b7b5145 |
+| 2026-12-03 | U4: P4 lazy spans, D2, Q3, D5, D6, D7 folding, D8, the D9 law, audit questions 3 and 4 | opus, Claude Opus 5.5, objective lane | be9e960 |
