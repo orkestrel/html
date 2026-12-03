@@ -178,10 +178,13 @@ None recorded.
   - Bar on U4's tree against 0.0.20 (8 rounds, 250,000 and 1,000,000 characters): sanitize reads 1.80 to 2.29 times on `newsletter`, `article`, `unclosed`, and `comments` (bar 1.5) and distill 2.06 to 2.58 (bar 1.75); every other sanitize and distill row reads no slower. `renderText` on `article` and `raw` and `renderHTML` on `text` read below 1 on that tree, which predates U2; the U6 readings take them on the integrated build (`tmp/lane/u4-wt/bar-post-*`).
   - Chromium reads no live handler and no refused scheme in 10 of 10 D2, Q3, and D5 outputs, where 0.0.20 holds 3 of 10.
   - Merge: `tests/setup.ts` takes the union of U2's and U4's `@src/core` value imports; every other file merged without conflict, and `npx tsc --noEmit` exits 0 on be9e960.
-  - Gates on be9e960, in the main checkout: waiting in the lane queue.
+  - Gates on be9e960, in the main checkout: `format:check`, `lint:check`, `check`, `build`, `test:src`, `test:setup`, `test:guides`, and `test:config` exit 0. `test:policy` exits 1 on two portability cases that name only the `scripts/*.sh` files of the live U5 worktree under `.claude/worktrees/`; it reruns in the clean clone `tmp/u6r` at feffcfa.
   - For U5: `guides/html.md` lines 113, 290, 331, and 733, `README.md` line 75, `src/core/types.ts` lines 338 to 342, 366 to 371, and 404 to 407, and `src/core/helpers.ts` line 234 (the reparse law, the unwrap and empty-element wording, and the doctype sentence).
   - Process: U4 wrote under `tmp/` with `cp`.
-- Next action: dispatch U5 from `tmp/units/u5-brief.md` and the U6 readings from `tmp/units/u6-readings-brief.md` on the U4 records commit.
+- Wave 3 dispatched 2026-12-03: U5 from `tmp/units/u5-brief.md` in a worktree on feffcfa, and the U6 readings from `tmp/units/u6-readings-brief.md` on a clean clone of feffcfa.
+  - Ruling on the readings: the 0.0.20-against-itself half is cut. The run against 0.0.20 holds its own growth calibration, because the candidate's growth over the baseline's growth equals the 250,000 factor over the 1,000,000 factor, so P5 and the one-buffer deferral rule from that ratio against the row's spread.
+  - Ruling on order: the falsify round runs now on feffcfa beside U5 and the readings, from `tmp/units/falsify-brief.md` (one `reviewer` lane on Claude Opus 5.5, objective, over a clean clone). U5 changes names, TSDoc, and guide prose only, so its diff takes a `checker` pass on its acceptance criteria in place of a second round. The fresh-clone release chain and the packed-consumer smoke run on the release commit.
+- Next action: integrate U5, rule the readings and the falsify verdict, then run the release chain on the accepted commit.
 - msg's HTML layer (msg plan § HTML layer) pins `^0.0.21` and relies on the Q3 and Q4 rulings; Q3 to Q6 come from msg's design reconciliation of 2026-12-03.
 
 ## Sequence
