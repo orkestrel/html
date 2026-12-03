@@ -208,6 +208,10 @@ None recorded.
 - Released: `@orkestrel/html@0.0.21` on 2026-12-03 from `tmp/rel21` (fb457ff), on the user's one-time code. `window.js` reads the upload accepted and the registry tarball served; the registry's `dist.shasum` reads `e0ea5f4afc79f4f44a7ff80f458a5c4e95b044d7`, the shasum of `tmp/packs/rel/orkestrel-html-0.0.21.tgz` (`tmp/units/publish--orkestrel-html.log`).
 - Next action: msg pins `^0.0.21` (msg plan, U9-0).
 - msg's HTML layer (msg plan § HTML layer) pins `^0.0.21` and relies on the Q3 and Q4 rulings; Q3 to Q6 come from msg's design reconciliation of 2026-12-03.
+- Round 0.0.22, opened 2026-12-03 from msg's fix round (msg plan, need O1): a carriage return that a parse reads from `&#13;` in text or in an attribute rendered raw and reparsed as a line feed, so roundtrip law 1 failed on a parsed `&#13;`, and a leading one in `pre`, `listing`, or `textarea` also lost the line feed after it (`tmp/probes/precr.ts`).
+  - Ruling: `encodeText` and `encodeAttribute` write the carriage return as `&#13;`. A raw body keeps its bytes, because no parse puts a carriage return in one.
+  - Proof: the encoder tests, the roundtrip corpus row, and the preformatted render rows hold the repair; each mutant that drops one encoding fails a test and its restored run passes (`tmp/probes/cr/`, `tmp/lane/htmlcr-*.journal`). `format:check`, `lint:check`, `check`, and `npm test` exit 0, `test:src` 428 (`tmp/lane/htmlcr.journal`).
+  - Cost: over 1,080,000 characters holding no carriage return, the text encoder reads 7.01 and 6.37 ms before against 8.05 and 7.52 ms after, and the attribute encoder 6.58 and 5.26 ms against 8.77 and 6.79 ms (`tmp/probes/encode.ts`, 41-run medians, Node 22.23.4, `tmp/lane/encode.journal`). The one added scan is the price of the law.
 
 ## Sequence
 

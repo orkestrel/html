@@ -860,8 +860,11 @@ export function scanRawText(
 }
 
 /**
- * Encodes the characters that have markup meaning in HTML text - `&`, `<`, and `>`, and
- * nothing else.
+ * Encodes the characters that a parse of HTML text does not read back literally - `&`, `<`,
+ * `>`, and the carriage return - and nothing else.
+ *
+ * @remarks
+ * The parser reads a literal carriage return as a line feed, so `&#13;` carries it.
  *
  * @param value - The literal text
  * @returns The minimally encoded HTML text
@@ -874,12 +877,19 @@ export function scanRawText(
  * ```
  */
 export function encodeText(value: string): string {
-	return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+	return value
+		.replaceAll('&', '&amp;')
+		.replaceAll('<', '&lt;')
+		.replaceAll('>', '&gt;')
+		.replaceAll('\r', '&#13;')
 }
 
 /**
- * Encodes the characters that have markup meaning in a double-quoted HTML attribute - `&`
- * and `"`, and nothing else.
+ * Encodes the characters that a parse of a double-quoted HTML attribute does not read back
+ * literally - `&`, `"`, and the carriage return - and nothing else.
+ *
+ * @remarks
+ * The parser reads a literal carriage return as a line feed, so `&#13;` carries it.
  *
  * @param value - The literal attribute value
  * @returns The minimally encoded attribute value
@@ -892,7 +902,7 @@ export function encodeText(value: string): string {
  * ```
  */
 export function encodeAttribute(value: string): string {
-	return value.replaceAll('&', '&amp;').replaceAll('"', '&quot;')
+	return value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('\r', '&#13;')
 }
 
 /**

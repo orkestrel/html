@@ -316,11 +316,11 @@ describe('HTML escaping and URL helpers', () => {
 	}, 30_000)
 
 	it('encodes HTML text minimally', () => {
-		expect(encodeText('&<>"\'')).toBe('&amp;&lt;&gt;"\'')
+		expect(encodeText('&<>"\'\r\n')).toBe('&amp;&lt;&gt;"\'&#13;\n')
 	})
 
 	it('encodes double-quoted attribute values minimally', () => {
-		expect(encodeAttribute('&"<>\'')).toBe("&amp;&quot;<>'")
+		expect(encodeAttribute('&"<>\'\r\n')).toBe("&amp;&quot;<>'&#13;\n")
 	})
 
 	it('sanitizes untrusted URL forms after entity and control decoding', () => {

@@ -257,6 +257,7 @@ export function buildHTMLRoundtripCorpus(): readonly HTMLDocument[] {
 		'before<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.01//EN" "legacy.dtd">after',
 		'<a>one<b>two</a>three</b><custom>four',
 		'<script>unterminated <b>&amp;',
+		'<p title="a&#13;b">a&#13;b</p><pre>&#13;pre</pre><pre>&#13;&#10;pre</pre>',
 	]
 	return sources.map((source) => parseDocument(source))
 }
@@ -3182,6 +3183,7 @@ export function buildHTMLDifferentialSources(): readonly string[] {
 		'before<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.01//EN" "legacy.dtd">after',
 		'<a>one<b>two</a>three</b><custom>four',
 		'<script>unterminated <b>&amp;',
+		'<p title="a&#13;b">a&#13;b</p><pre>&#13;pre</pre><pre>&#13;&#10;pre</pre>',
 		"<a '>'".repeat(40),
 		'<a ">"'.repeat(40),
 		"<a 'x'>".repeat(40),

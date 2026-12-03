@@ -742,7 +742,13 @@ describe('parseDocument browser recoveries', () => {
 		const text = pre?.category === 'element' ? pre.children[0] : undefined
 		expect(text === undefined ? undefined : spans.get(text)).toEqual({ start: 7, end: 8 })
 		expect(renderHTML(parseDocument('<pre><b>\nx</b></pre>'))).toBe('<pre><b>\nx</b></pre>')
-		expect(renderHTML(parseDocument('<pre>&#13;x</pre>'))).toBe('<pre>\rx</pre>')
+		for (const name of ['pre', 'listing', 'textarea']) {
+			for (const body of ['&#13;x', '&#13;&#10;x', 'a&#13;b']) {
+				const parsed = parseDocument(`<${name}>${body}</${name}>`)
+				expect(renderHTML(parsed)).toBe(`<${name}>${body.replace('&#10;', '\n')}</${name}>`)
+				expect(parseDocument(renderHTML(parsed))).toEqual(parsed)
+			}
+		}
 	})
 })
 
