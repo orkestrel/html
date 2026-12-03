@@ -39,6 +39,10 @@ The design round rules each row. Evidence is `tmp/units/perf-evidence.md` for th
 | P5 | `renderHTML` and `renderText` growth on attribute-heavy and nested-formatting input | open | | Census |
 | Q1 | The correctness, safety, code-quality, and test-sufficiency findings of the audit, one row each | open | | the audit report |
 | Q2 | Guide truth: no false sentence in `guides/html.md`, the README, or a TSDoc block | open | | the audit report |
+| Q3 | `sanitize` unwraps `title` into body text: `<html><head><title>Weekly</title></head><body><p>B</p></body></html>` sanitizes to `Weekly<p>B</p>` | open | | `/home/user/msg/tmp/probes/html-layer.ts` on 0.0.20 |
+| Q4 | An unclosed `head` never closes: `<head><title>T</title><p>Body text</p>` parses with the `p` inside `head`, so a consumer's `head` prune empties the body | open | | the same probe |
+| Q5 | The parser keeps the line feed that follows a `pre` start tag: `<pre>\nx</pre>` reads `\nx` through `renderText` | open | | the same probe |
+| Q6 | Host floor: `engines.node` reads `>=22.12.0` while the runtime dependency `@orkestrel/contract` 0.0.28 and scaffold's `DEFAULT_ENGINES` read `>=22.18.0` | open | | installed manifests, 2026-12-03 |
 
 ## Performance bar
 
@@ -77,6 +81,7 @@ None recorded.
 - bec4eac adopts scaffold 0.0.154 and test 0.0.54; the release chain passes on that tree (`tmp/units/adopt-chain`).
 - Census on the 0.0.20 build and profiles on bec4eac read 2026-12-03.
 - The audit lane runs on `tmp/units/audit-brief.md`.
+- msg's HTML layer (msg plan § HTML layer) pins `^0.0.21` and relies on the Q3 and Q4 rulings; Q3 to Q6 come from msg's design reconciliation of 2026-12-03.
 
 ## Sequence
 
