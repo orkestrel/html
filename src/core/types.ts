@@ -276,7 +276,8 @@ export type HTMLHandler<TNode, T> = (node: TNode, children: readonly T[]) => T
 /**
  * Represents the total fold table for {@link HTMLInterface.fold} - one {@link HTMLHandler} per node
  * category, keyed by that category. Every key is required, because a fold is total over
- * the AST: there is no node it may skip.
+ * the AST: there is no node it may skip. A leaf shared by several positions is folded at each
+ * of them, and a container reached a second time is folded with no children.
  */
 export interface HTMLHandlerMap<T> {
 	/** Folds the {@link HTMLDocument} root from its already-folded children. */
