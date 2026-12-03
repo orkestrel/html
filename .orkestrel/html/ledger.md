@@ -8,3 +8,4 @@
 | 2026-12-03 | audit: correctness and quality audit with a Chromium reparse oracle; 11 defects confirmed | opus, Claude Opus 5.5, objective lane | `tmp/units/audit-report.md`, this plan |
 | 2026-12-03 | design-subjective and design-objective: design round on rows P1 to P5 and Q1 to Q6 | planner, Claude Opus 5.5 | `tmp/units/design-subjective-report.md`, `tmp/units/design-objective-report.md` |
 | 2026-12-03 | Reconciliation: every row ruled, ten lane splits settled, units U1 to U6 and factors set | Orchestrator, Claude Opus 5.5 | this plan |
+| 2026-12-03 | U6 instrument: stage probe, plans, and runner for the performance bar | builder, Claude Sonnet 5.5 | `tmp/probes/bar/`, this plan |

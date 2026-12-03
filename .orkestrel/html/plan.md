@@ -95,10 +95,13 @@ The bar reads each stage at the census sizes in an interleaved comparison agains
 | Parse | all ten | 4× |
 | Sanitize | newsletter, article, unclosed, comments | 1.5× |
 | Distill | newsletter, article, unclosed, comments | 1.75× |
-| Sanitize, distill | entities, attributes, nesting, formatting, raw, text | no slower beyond the calibrated spread |
+| Sanitize | entities, attributes, nesting, formatting, raw | no slower beyond the calibrated spread |
+| Distill | entities, attributes, nesting, formatting, raw, text | no slower beyond the calibrated spread |
 | `renderHTML`, `renderText` | all ten | no slower beyond the calibrated spread |
 
-Every stage stays linear on every shape and on the D10 shape: four times the input reads within the calibrated spread of four times the time.
+Every stage stays linear on every shape and on the D10 shape: four times the input reads within the calibrated spread of four times the time. Sanitize on `text` runs in microseconds at both census sizes and reads constant time, so process-to-process variation outruns any factor there and its growth alone carries it.
+
+The calibrated spread of a plan is the larger of its identical-side relative change and 2 times the larger side's deviation over its median. Each plan runs 8 rounds, the count at which the identical-side change of `newsletter` sanitize stops shrinking and sits under the smallest margin between a factor and its removal estimate (sanitize, 1.5× against 1.8×). The instrument is `tmp/probes/bar/` (`stage.ts`, `plans.ts`, `run.ts`).
 
 ## Release bar
 
@@ -143,7 +146,9 @@ None recorded.
 - bec4eac adopts scaffold 0.0.154 and test 0.0.54; the release chain passes on that tree (`tmp/units/adopt-chain`).
 - Census on the 0.0.20 build and profiles on bec4eac read 2026-12-03.
 - The audit ran 2026-12-03 on `tmp/units/audit-brief.md` and confirmed 11 defects (`tmp/units/audit-report.md`): D1, D2, and D5 put a live handler or a refused scheme into sanitized or distilled output, and D10 is a quadratic parse.
-- The design round ran 2026-12-03 and is reconciled in § Claims and § Design rulings. Next action: dispatch U1, U3, and the U6 instrument.
+- The design round ran 2026-12-03 and is reconciled in § Claims and § Design rulings. U1 and U3 run in worktrees based on ea2b817.
+- Accepted: the U6 instrument, `tmp/probes/bar/`. Two smoke runs of the 0.0.20 build against itself (`tmp/probes/bar/smoke-text/report.md`, `smoke-comments/report.md`) read every factor within its spread apart from `text` sanitize (0.781 and 1.178 against 0.134), which § Performance bar moves to growth alone. The same smoke reads growth 1.936 for `renderText` and 1.671 for distill on `text` against the linear bar of 1; the wave 3 readings rule P5 and the one-buffer deferral on them, and U2 reads `renderText` growth on `text` before it changes the renderer. Process: the instrument ran `stage.ts` twice outside the lane.
+- Next action: accept U1 and U3, then dispatch U2 and U4.
 - msg's HTML layer (msg plan § HTML layer) pins `^0.0.21` and relies on the Q3 and Q4 rulings; Q3 to Q6 come from msg's design reconciliation of 2026-12-03.
 
 ## Sequence
