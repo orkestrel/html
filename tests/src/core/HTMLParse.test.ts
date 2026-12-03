@@ -30,4 +30,126 @@ describe('HTMLParse', () => {
 		expect(mergedSpans.get(merged.children[0] ?? merged)).toEqual({ start: 0, end: 3 })
 		expect(mergedSpans.size).toBe(2)
 	})
+
+	describe('script data states', () => {
+		it('keeps a `</script>` that the script data double escaped state reads inside the `script` body', () => {
+			const [open] = new HTMLParse('<script><!--<script></script><p>after</p>').result
+			expect(open.children).toEqual([
+				{
+					category: 'element',
+					name: 'script',
+					attributes: [],
+					children: [{ category: 'text', value: '<!--<script></script><p>after</p>' }],
+				},
+			])
+			const [legacy, spans] = new HTMLParse(
+				'<script><!-- document.write("<script>x</script>") //--></script><p>after</p>',
+			).result
+			expect(legacy.children).toEqual([
+				{
+					category: 'element',
+					name: 'script',
+					attributes: [],
+					children: [
+						{ category: 'text', value: '<!-- document.write("<script>x</script>") //-->' },
+					],
+				},
+				{
+					category: 'element',
+					name: 'p',
+					attributes: [],
+					children: [{ category: 'text', value: 'after' }],
+				},
+			])
+			expect(spans.get(legacy.children[0] ?? legacy)).toEqual({ start: 0, end: 64 })
+		})
+
+		it('closes a `script` body at `</script>` in the script data escaped state', () => {
+			for (const { source, body } of [
+				{ source: '<script><!--</script><p>after</p>', body: '<!--' },
+				{
+					source: '<script><!--<script></script></script><p>after</p>',
+					body: '<!--<script></script>',
+				},
+				{
+					source: '<script><!--<script></SCRIPT/></script><p>after</p>',
+					body: '<!--<script></SCRIPT/>',
+				},
+			]) {
+				const [document] = new HTMLParse(source).result
+				expect(document.children).toEqual([
+					{
+						category: 'element',
+						name: 'script',
+						attributes: [],
+						children: [{ category: 'text', value: body }],
+					},
+					{
+						category: 'element',
+						name: 'p',
+						attributes: [],
+						children: [{ category: 'text', value: 'after' }],
+					},
+				])
+			}
+		})
+
+		it('returns to the script data state at `-->` from the escaped and double escaped states', () => {
+			for (const { source, body } of [
+				{
+					source: '<script><!--<script></script>--><script></script><p>after</p>',
+					body: '<!--<script></script>--><script>',
+				},
+				{
+					source: '<script><!--<script></script><script>--><script></script><p>after</p>',
+					body: '<!--<script></script><script>--><script>',
+				},
+			]) {
+				const [document] = new HTMLParse(source).result
+				expect(document.children).toEqual([
+					{
+						category: 'element',
+						name: 'script',
+						attributes: [],
+						children: [{ category: 'text', value: body }],
+					},
+					{
+						category: 'element',
+						name: 'p',
+						attributes: [],
+						children: [{ category: 'text', value: 'after' }],
+					},
+				])
+			}
+		})
+
+		it('opens and closes the escape in one `<!-->` or `<!--->` sequence', () => {
+			for (const { source, body } of [
+				{
+					source: '<script><!--<script></script>--><!--><script></script><p>after</p>',
+					body: '<!--<script></script>--><!--><script>',
+				},
+				{
+					source: '<script><!--<script></script>--><!---><script></script><p>after</p>',
+					body: '<!--<script></script>--><!---><script>',
+				},
+			]) {
+				const [document] = new HTMLParse(source).result
+				expect(document.children).toEqual([
+					{
+						category: 'element',
+						name: 'script',
+						attributes: [],
+						children: [{ category: 'text', value: body }],
+					},
+					{
+						category: 'element',
+						name: 'p',
+						attributes: [],
+						children: [{ category: 'text', value: 'after' }],
+					},
+				])
+			}
+		})
+	})
 })

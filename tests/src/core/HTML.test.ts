@@ -1192,3 +1192,14 @@ describe('content past the deepest parsed level', () => {
 		expect(renderHTML(widened.document).includes('tracker.example.test')).toBe(image)
 	})
 })
+
+// D12: a `script` body ends where the WHATWG script data states end it.
+describe('script data states', () => {
+	it('sanitizes a legacy `document.write` body to the paragraph after it', () => {
+		const page = new HTML(
+			'<script><!-- document.write("<script>x</script>") //--></script><p>after</p>',
+		)
+		expect(renderHTML(page.sanitize().document)).toBe('<p>after</p>')
+		expect(renderHTML(page.sanitize().sanitize().document)).toBe('<p>after</p>')
+	})
+})

@@ -694,15 +694,19 @@ export function scanDoctype(html: string, offset: number): HTMLScan<DoctypeNode>
 }
 
 /**
- * Finds the first close tag for a raw or literal element at or after an offset - `</`, the
- * name under ASCII case folding, then tab, line feed, form feed, carriage return, space, `/`,
- * or `>`.
+ * Finds the close tag that ends a raw or literal element's body at or after an offset - `</`,
+ * the name under ASCII case folding, then tab, line feed, form feed, carriage return, space,
+ * `/`, or `>`, read through the WHATWG script data states when the name is `script`.
  *
  * @remarks
- * This is the sequence a browser's raw-text state ends a body at, so the parser stops there
- * and the renderer refuses a body that holds one. `U+00A0` and every other non-ASCII
- * character after the name leave the body open, and so does a name that only matches under
- * Unicode case mapping.
+ * This is the sequence a browser's tokenizer ends a body at, so the parser stops there and the
+ * renderer writes a body only when the close tag it appends ends it. `U+00A0` and every other
+ * non-ASCII character after the name leave the body open, and so does a name that only
+ * matches under Unicode case mapping. For `script`, the scan starts in the script data state
+ * at `offset`, which must be the start of the body: `<!--` enters the escaped state; there,
+ * `<script` and one of those boundary characters enter the double escaped state, where a
+ * `script` close tag returns to the escaped state instead of ending the body; and `-->`
+ * returns either state to the script data state.
  *
  * @param value - The text to search
  * @param name - The element name
@@ -715,9 +719,37 @@ export function scanDoctype(html: string, offset: number): HTMLScan<DoctypeNode>
  *
  * findRawClose('a</SCRIPT/b>', 'script', 0) // 1
  * findRawClose('a</scripts>', 'script', 0) // undefined
+ * findRawClose('<!--<script></script>--></script>', 'script', 0) // 24
  * ```
  */
 export function findRawClose(value: string, name: string, offset: number): number | undefined {
+	if (lowercaseASCII(name) === 'script') {
+		// The escape level: 0 is script data, 1 escaped, and 2 double escaped.
+		let level = 0
+		for (
+			let index = value.indexOf('<', offset);
+			index >= 0 && index < value.length;
+			index = level === 0 ? value.indexOf('<', index + 1) : index + 1
+		) {
+			const code = value.charCodeAt(index)
+			if (code === 45 && value.startsWith('-->', index)) level = 0
+			if (code !== 60) continue
+			const slash = value.charCodeAt(index + 1) === 47
+			const start = index + (slash ? 2 : 1)
+			const boundary = value.charCodeAt(start + 6)
+			const named =
+				lowercaseASCII(value.slice(start, start + 6)) === 'script' &&
+				(boundary === 32 ||
+					boundary === 47 ||
+					boundary === 62 ||
+					(boundary >= 9 && boundary <= 13 && boundary !== 11))
+			if (slash && named && level < 2) return index
+			if (slash && named) level = 1
+			else if (named && level === 1) level = 2
+			else if (level === 0 && value.startsWith('<!--', index)) level = 1
+		}
+		return undefined
+	}
 	for (
 		let index = value.indexOf('</', offset);
 		index >= 0;
@@ -743,8 +775,9 @@ export function findRawClose(value: string, name: string, offset: number): numbe
  * Scans text through the case-insensitive matching close tag of a raw or literal element.
  *
  * @remarks
- * The body ends at {@link findRawClose}'s match. When no `>` follows that match, the close
- * tag runs to the end of input and the body still ends at the match.
+ * The body ends at {@link findRawClose}'s match, which reads a `script` body through the WHATWG
+ * script data states from `offset`. When no `>` follows that match, the close tag runs to the
+ * end of input and the body still ends at the match.
  *
  * @param html - The normalized HTML source
  * @param offset - The first content offset after the start tag
@@ -1770,10 +1803,11 @@ export function scanHTMLAttributeValue(
  * holds tab, line feed, form feed, carriage return, space, `"`, `'`, `/`, `<`, `=`, or `>` is
  * omitted. A doctype whose name is empty or holds one of those whitespace characters or `>`
  * renders nothing, and a public or system identifier holding `>` or both quote characters is
- * omitted. A raw element writes its text children verbatim, and nothing between its tags when
- * {@link findRawClose} finds its close tag in them. A literal element writes its encoded text
- * children and nothing else. A `pre`, `listing`, or `textarea` whose content starts with a
- * line feed gains one more after its start tag, the one the parser drops.
+ * omitted. A raw element writes its text children verbatim when {@link findRawClose} finds the
+ * close tag written after them at their end, and nothing between its tags otherwise. A
+ * literal element writes its encoded text children and nothing else. A `pre`, `listing`, or
+ * `textarea` whose content starts with a line feed gains one more after its start tag, the
+ * one the parser drops.
  *
  * @param node - The node whose own markup to render
  * @param children - The rendered child values
@@ -1855,7 +1889,7 @@ export function renderHTMLPart(node: HTMLNode, children: readonly string[]): str
 					? children.join('')
 					: !raw
 						? encodeText(text)
-						: findRawClose(text, name, 0) === undefined
+						: findRawClose(`${text}</${name}>`, name, 0) === text.length
 							? text
 							: ''
 			const feed = PREFORMATTED_ELEMENTS.includes(name) && content.startsWith('\n') ? '\n' : ''

@@ -1518,6 +1518,47 @@ describe('renderHTML', () => {
 		expect(renderHTML(style)).toBe('<style></style>')
 	})
 
+	it('drops a `script` body that leaves its written close tag in the script data double escaped state', () => {
+		for (const value of [
+			'<!--<script>',
+			'<!--<SCRIPT/',
+			'<!--<script>--x',
+			'<!--<script></script><script>',
+			'<!--<script>--',
+		]) {
+			const script: ElementNode = {
+				category: 'element',
+				name: 'script',
+				attributes: [],
+				children: [{ category: 'text', value }],
+			}
+			expect(renderHTML(script)).toBe('<script></script>')
+		}
+	})
+
+	it('writes a `script` body whose written close tag ends it verbatim, and keeps the AST fixpoint', () => {
+		const script: ElementNode = {
+			category: 'element',
+			name: 'script',
+			attributes: [],
+			children: [{ category: 'text', value: '<!--<script></script><p>after</p>' }],
+		}
+		expect(renderHTML(script)).toBe('<script><!--<script></script><p>after</p></script>')
+		for (const source of [
+			'<script><!--<script></script><p>after</p>',
+			'<script><!-- document.write("<script>x</script>") //--></script><p>after</p>',
+			'<script><!--</script><p>after</p>',
+			'<script><!--<script></script></script><p>after</p>',
+			'<script><!--<script></script>--><script></script><p>after</p>',
+			'<script><!--<script></script><script>--><script></script><p>after</p>',
+			'<script><!--<script></script>--><!--><script></script><p>after</p>',
+			'<script><!--<script></script>--><!---><script></script><p>after</p>',
+		]) {
+			const document = parseDocument(source)
+			expect(parseDocument(renderHTML(document))).toEqual(document)
+		}
+	})
+
 	it('renders a literal element as its encoded text children alone', () => {
 		const title: ElementNode = {
 			category: 'element',
@@ -2151,6 +2192,48 @@ describe('tokenizer rewrites against their bec4eac oracles', () => {
 		for (const boundary of ['\v', ' ', ' ', 'x', '-', '<']) {
 			expect(findRawClose(`x</title${boundary}`, 'title', 0)).toBeUndefined()
 		}
+	})
+
+	it('`findRawClose` follows the WHATWG script data states from the offset for a name that folds to `script`', () => {
+		expect(findRawClose('<script></script>', 'script', 0)).toBe(8)
+		expect(findRawClose('<!-<script></script>', 'script', 0)).toBe(11)
+		expect(findRawClose('<!--</script>', 'script', 0)).toBe(4)
+		expect(findRawClose('<!--<script></script>', 'script', 0)).toBeUndefined()
+		expect(findRawClose('<!--<script></script></script>', 'SCRIPT', 0)).toBe(21)
+		expect(findRawClose('<!--<script>--></script>', 'script', 0)).toBe(15)
+		expect(findRawClose('<!--<script>--!></script></script>', 'script', 0)).toBe(25)
+		expect(findRawClose('<!--<script><!--</script>', 'script', 0)).toBeUndefined()
+		expect(findRawClose('<!--<script></script>--><script></script>', 'script', 0)).toBe(32)
+		expect(findRawClose('<!--><script></script>', 'script', 0)).toBe(13)
+		expect(findRawClose('<!---><script></script>', 'script', 0)).toBe(14)
+		expect(findRawClose('<!--<--><script></script>', 'script', 0)).toBe(16)
+		expect(findRawClose('<!--<script><--><script></script>', 'script', 0)).toBe(24)
+		expect(findRawClose('x<!--<script></script></script>', 'script', 1)).toBe(22)
+		for (const boundary of ['\t', '\n', '\f', '\r', ' ', '/', '>']) {
+			expect(findRawClose(`<!--<SCRIPT${boundary}</script>`, 'script', 0)).toBeUndefined()
+			expect(findRawClose(`<!--<script></Script${boundary}</script>`, 'script', 0)).toBe(21)
+		}
+		for (const boundary of ['\v', ' ', 'x', '1', '-', '<']) {
+			expect(findRawClose(`<!--<script${boundary}</script>`, 'script', 0)).toBe(12)
+			expect(findRawClose(`<!--<script></script${boundary}`, 'script', 0)).toBeUndefined()
+		}
+		expect(findRawClose('<!--<style></style>', 'style', 0)).toBe(11)
+		expect(findRawClose('<!--<title></title>', 'TITLE', 0)).toBe(11)
+	})
+
+	it('`scanRawText` reads a `script` body through the script data states', () => {
+		expect(scanRawText('<!--<script></script></script>x', 0, 'script')).toEqual({
+			node: { category: 'text', value: '<!--<script></script>' },
+			span: { start: 0, end: 21 },
+			next: 30,
+			closed: true,
+		})
+		expect(scanRawText('<!--<script></script>x', 0, 'script')).toEqual({
+			node: { category: 'text', value: '<!--<script></script>x' },
+			span: { start: 0, end: 22 },
+			next: 22,
+			closed: false,
+		})
 	})
 
 	it('`scanRawText` ends a raw body at a slash boundary and at a close tag with no `>`', () => {
