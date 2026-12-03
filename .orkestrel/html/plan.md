@@ -90,6 +90,8 @@ Wave 1: U1, U3, and the U6 instrument. Wave 2: U2 and U4, then U7 beside U4. Wav
 
 ## Performance bar
 
+Ruling 2026-12-03, at the user's direction: comparison runs against 0.0.20 stop. The readings already taken stand: U1 to U7's own, and the U6 readings on feffcfa over `newsletter`, `article`, `entities`, `attributes`, `nesting`, and `unclosed`, where every row meets its bar. Every later reading measures the latest build against itself: each stage at 4 times the input reads within its spread of 4 times its time, on all ten shapes, through `tmp/probes/growth.ts` on the release build, and each fix unit reads its own change before and after on the latest code. The following text records the bar the units met.
+
 The bar reads each stage at the census sizes in an interleaved comparison against `tmp/baseline/0.0.20` with identical-side calibration (`orkestrel-harden` § Scripts, `interleave.ts`). Each factor sits under both lanes' removal estimates from the profiles (parse 5.0× and 5.7×, sanitize 1.8× and 1.9×, distill 2.2× and 2.3×).
 
 | Stage | Shapes | Factor |
@@ -184,7 +186,9 @@ None recorded.
 - Wave 3 dispatched 2026-12-03: U5 from `tmp/units/u5-brief.md` in a worktree on feffcfa, and the U6 readings from `tmp/units/u6-readings-brief.md` on a clean clone of feffcfa.
   - Ruling on the readings: the 0.0.20-against-itself half is cut. The run against 0.0.20 holds its own growth calibration, because the candidate's growth over the baseline's growth equals the 250,000 factor over the 1,000,000 factor, so P5 and the one-buffer deferral rule from that ratio against the row's spread.
   - Ruling on order: the falsify round runs now on feffcfa beside U5 and the readings, from `tmp/units/falsify-brief.md` (one `reviewer` lane on Claude Opus 5.5, objective, over a clean clone). U5 changes names, TSDoc, and guide prose only, so its diff takes a `checker` pass on its acceptance criteria in place of a second round. The fresh-clone release chain and the packed-consumer smoke run on the release commit.
-- Next action: integrate U5, rule the readings and the falsify verdict, then run the release chain on the accepted commit.
+- U6 readings on feffcfa, cut at the user's direction to `newsletter`, `article`, `entities`, `attributes`, `nesting`, and `unclosed` (`tmp/probes/bar/u6r/`, 8 rounds, 250,000 and 1,000,000 characters): no row misses. Parse reads 3.77 to 22.18 times 0.0.20, sanitize 1.50 to 2.22, distill 1.07 to 2.51, `renderHTML` 1.22 to 1.92, and `renderText` 1.07 to 2.09. `unclosed` parse reads 3.77 and 4.04 against its 4× bar at a spread of 0.146, within spread. P5 and the one-buffer deferral close on these rows: every `renderHTML` and `renderText` row reads at least as fast as 0.0.20 at both sizes; the release growth probe reads the latest build's own growth.
+- Falsify round on feffcfa (`tmp/units/falsify-brief.md`): `FAIL 3, 5, 7, 8, 9`, with findings F1 and F2 below the bar. U8 carries claims 3, 5, and 9, F1, and F2; claims 7 and 8 close by narrowed TSDoc in U8 (`tmp/units/u8-brief.md`).
+- Next action: integrate U5, dispatch U8 on the U5 merge, then run the growth probe and the release chain on the accepted commit.
 - msg's HTML layer (msg plan § HTML layer) pins `^0.0.21` and relies on the Q3 and Q4 rulings; Q3 to Q6 come from msg's design reconciliation of 2026-12-03.
 
 ## Sequence
