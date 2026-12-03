@@ -860,11 +860,11 @@ export function scanRawText(
 }
 
 /**
- * Encodes the characters that a parse of HTML text does not read back literally - `&`, `<`,
- * `>`, and the carriage return - and nothing else.
+ * Encodes `&`, `<`, and `>` as named references and the carriage return as `&#13;`, and nothing
+ * else.
  *
  * @remarks
- * The parser reads a literal carriage return as a line feed, so `&#13;` carries it.
+ * A parse reads a literal carriage return as a line feed and `&#13;` as the carriage return.
  *
  * @param value - The literal text
  * @returns The minimally encoded HTML text
@@ -885,11 +885,11 @@ export function encodeText(value: string): string {
 }
 
 /**
- * Encodes the characters that a parse of a double-quoted HTML attribute does not read back
- * literally - `&`, `"`, and the carriage return - and nothing else.
+ * Encodes `&` and `"` as named references and the carriage return as `&#13;` for a double-quoted
+ * HTML attribute, and nothing else.
  *
  * @remarks
- * The parser reads a literal carriage return as a line feed, so `&#13;` carries it.
+ * A parse reads a literal carriage return as a line feed and `&#13;` as the carriage return.
  *
  * @param value - The literal attribute value
  * @returns The minimally encoded attribute value

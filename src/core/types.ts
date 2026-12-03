@@ -124,8 +124,9 @@ export interface ElementNode {
  *
  * @remarks
  * Numeric and semicolon-terminated WHATWG named character references are resolved on the
- * way in, and an unknown named reference stays literal. The renderer re-encodes `&`, `<`,
- * and `>` on the way out, so what roundtrips is the text rather than its source spelling.
+ * way in, and an unknown named reference stays literal. The renderer re-encodes `&`, `<`, `>`,
+ * and the carriage return on the way out, so what roundtrips is the text rather than its source
+ * spelling.
  *
  * @example
  * ```ts

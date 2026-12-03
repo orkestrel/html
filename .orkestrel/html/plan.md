@@ -212,6 +212,8 @@ None recorded.
   - Ruling: `encodeText` and `encodeAttribute` write the carriage return as `&#13;`. A raw body keeps its bytes, because no parse puts a carriage return in one.
   - Proof: the encoder tests, the roundtrip corpus row, and the preformatted render rows hold the repair; each mutant that drops one encoding fails a test and its restored run passes (`tmp/probes/cr/`, `tmp/lane/htmlcr-*.journal`). `format:check`, `lint:check`, `check`, and `npm test` exit 0, `test:src` 428 (`tmp/lane/htmlcr.journal`).
   - Cost: over 1,080,000 characters holding no carriage return, the text encoder reads 7.01 and 6.37 ms before against 8.05 and 7.52 ms after, and the attribute encoder 6.58 and 5.26 ms against 8.77 and 6.79 ms (`tmp/probes/encode.ts`, 41-run medians, Node 22.23.4, `tmp/lane/encode.journal`). The one added scan is the price of the law.
+  - Falsify round over 650df9c with codec's round 0.0.16 (codec plan, one `reviewer` lane on Claude Opus 5.5): `VERDICT: FAIL 5, 7; outside the claims: none`. Claim 5 is codec's. Claim 7: every answer holds, but the encoder TSDoc and the guide's two rows named the encoded set by a property that U+0000 (read back as U+FFFD) and a literal `>` falsify. Repair: each names its members and their encoded forms, and the `TextNode` remark names the carriage return among the re-encoded characters. `format:check`, `lint:check`, `check`, `build`, and `npm test` exit 0 on the repair, `test:src` 428 (`tmp/lane/h22-repair-gates.journal`).
+  - Next action: the release chain, then the publish on the user's one-time code, then msg pins codec and html.
 
 ## Sequence
 
