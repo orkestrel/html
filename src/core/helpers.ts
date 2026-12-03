@@ -1201,7 +1201,8 @@ export function collapseSpace(value: string): string {
  * names unwrap to their children. A raw body that {@link findRawClose} does not end at the
  * close tag written after it is dropped. Descent stops after {@link MAX_DEPTH}. A container
  * reached a second time renders with no children, so a hand-built cycle ends; a raw or
- * literal element reads its text children from the node itself, so it writes them again.
+ * literal element reads its text children from the node itself, so it writes its own text at
+ * each position.
  *
  * @param node - The node or document to serialize
  * @returns Canonical HTML, or `''` if a malformed value prevents serialization

@@ -81,6 +81,31 @@ describe('parseDocument recovery table', () => {
 		expect(elements.map((node) => node.children)).toEqual([[], []])
 	})
 
+	// F1. A browser inserts and pops each of these at once, so the text after one is its sibling.
+	it.for(['basefont', 'bgsound', 'frame', 'keygen', 'param'])(
+		'parses a legacy `%s` childless and renders it with no end tag',
+		(name) => {
+			const document = parseDocument(`<div><${name} title="a">text</${name}>after</div>`)
+			expect(document.children).toEqual([
+				{
+					category: 'element',
+					name: 'div',
+					attributes: [],
+					children: [
+						{
+							category: 'element',
+							name,
+							attributes: [{ name: 'title', value: 'a' }],
+							children: [],
+						},
+						{ category: 'text', value: 'textafter' },
+					],
+				},
+			])
+			expect(renderHTML(document)).toBe(`<div><${name} title="a">textafter</div>`)
+		},
+	)
+
 	it('coalesces text separated only by a discarded void close tag', () => {
 		const document = parseDocument('<p>a<br>b</br>c</p>')
 		const paragraph = document.children[0]
@@ -247,6 +272,16 @@ describe('parseDocument recovery table', () => {
 		expect(renderHTML(parseDocument(`${ancestors}<p><b>x<div>y`))).toBe(
 			`${ancestors}<p>x</p><div>y</div>${closes}`,
 		)
+	})
+
+	// Claim 3. The overflow search reads `head`, so a `head` past the cap closes and bars no `li` close.
+	it('closes a `head` opened past MAX_DEPTH at a start tag, so a later `li` still closes its sibling', () => {
+		const ancestors = '<div>'.repeat(MAX_DEPTH - 1)
+		const items = walkNodes(parseDocument(`${ancestors}<li>a<head><p>b<li>c`))
+			.filter((node) => node.category === 'element' && node.name === 'li')
+			.map((node) => renderHTML(node))
+			.toArray()
+		expect(items).toEqual(['<li>ab</li>', '<li>c</li>'])
 	})
 
 	it('closes the nearest matching tag and implicitly closes spanned elements on mis-nested closes', () => {

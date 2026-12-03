@@ -593,10 +593,11 @@ export interface HTMLSanitizeOptions {
  * extraction is not a second security surface; re-roots at the single `main` or single
  * `article` when exactly one exists; keeps the `elements` set and unwraps everything else to
  * its children, with one space at each edge of an unwrapped `BLOCK_ELEMENTS` member that has
- * children; collapses an attribute-free element whose only child is an element of the same
- * name into that child; drops an empty element other than a void element, `td`, or `th`;
- * resolves each `URL_ATTRIBUTES` value against `base`, keeping the written value when it
- * cannot be resolved or the resolved value is one `sanitizeURL` refuses; and finally
+ * children and sits beneath no `pre` or `code` element; collapses an attribute-free element
+ * whose only child is an element of the same name into that child; drops an empty element
+ * other than a void element, `td`, or `th`; resolves each `URL_ATTRIBUTES` value against
+ * `base`, writing the value `sanitizeURL` answers for the resolved URL, or the written value
+ * when it cannot be resolved or `sanitizeURL` refuses the resolved one; and finally
  * collapses whitespace in every text node outside a `pre` or `code` element. The region and
  * chrome prune runs before the sanitize pass by necessity - `hidden` and `aria-hidden` are
  * outside `SAFE_ATTRIBUTES`, so sanitizing first would consume the evidence that pass reads.

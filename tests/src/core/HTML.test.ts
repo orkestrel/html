@@ -938,6 +938,17 @@ describe('HTML - sanitize floor', () => {
 		expect(outputs).toEqual(METADATA_ELEMENTS.map(() => '<p>B</p>'))
 	})
 
+	// F1. A legacy void metadata element holds no children, so its whole removal keeps what follows.
+	it('keeps the content after a legacy void element it removes whole', () => {
+		const sources = ['basefont face="Arial"', 'bgsound src="ding.wav"'].map(
+			(tag) => `<body><${tag}><p>Hello</p><p>World</p></body>`,
+		)
+		expect(sources.map((source) => renderHTML(new HTML(source).sanitize().document))).toEqual([
+			'<p>Hello</p><p>World</p>',
+			'<p>Hello</p><p>World</p>',
+		])
+	})
+
 	// D7. Only ASCII letters fold, so a Kelvin sign never matches the allowlisted `kind`.
 	it('folds attribute names through lowercaseASCII and refuses a colon under any allowlist', () => {
 		const document: HTMLDocument = {
@@ -1403,6 +1414,49 @@ describe('HTML - distill', () => {
 		expect(renderHTML(page.distill().document)).toBe(
 			'<table><tr><td></td><th></th><td>x</td></tr></table>',
 		)
+	})
+
+	// Claim 5. The URL parser folds a host into a character reference, so the floor's answer is written.
+	it('is idempotent with a base where the resolved host folds into a character reference', () => {
+		const base = 'https://example.test/'
+		const sources = [
+			'<p><a href="https://A&Amp;B/">x</a></p>',
+			'<p><a href="https://x＆amp；y/">x</a></p>',
+		]
+		const readings = sources.map((source) => {
+			const once = new HTML(source).distill({ base })
+			const rendered = renderHTML(once.document)
+			return [
+				rendered,
+				renderHTML(new HTML(rendered).distill({ base }).document),
+				isDeepStrictEqual(once.distill({ base }).document, once.document),
+			]
+		})
+		expect(readings).toEqual([
+			['<p><a href="https://a&amp;b/">x</a></p>', '<p><a href="https://a&amp;b/">x</a></p>', true],
+			['<p><a href="https://x&amp;y/">x</a></p>', '<p><a href="https://x&amp;y/">x</a></p>', true],
+		])
+	})
+
+	// F2. Row Q1.6 keeps text beneath `pre` and `code` literal, so an unwrapped block there adds no space.
+	it('pads no unwrapped block beneath a pre or code element', () => {
+		const sources = [
+			'<pre><div>x</div></pre>',
+			'<code><div>x</div></code>',
+			'<pre><b><div>x</div></b></pre>',
+			'<pre><div><div>x</div> <section>y</section></div></pre>',
+			'<pre><div><table><tr><td><!--c--></td></tr></table></div></pre>',
+			'<div><pre><div>x</div></pre></div>',
+		]
+		expect(sources.map((source) => renderHTML(new HTML(source).distill().document))).toEqual([
+			'<pre>x</pre>',
+			'<code>x</code>',
+			'<pre><b>x</b></pre>',
+			'<pre>x y</pre>',
+			'<pre><table><tr><td></td></tr></table></pre>',
+			' <pre>x</pre> ',
+		])
+		expect(renderText(new HTML('<pre><div>x</div></pre>').distill().document)).toBe('x')
 	})
 })
 

@@ -106,7 +106,9 @@ export class HTML implements HTMLInterface {
 	 * @remarks
 	 * A handle that `map`, `sanitize`, or `distill` returns resolves the provenance of every
 	 * node in its tree on its first `span` call and keeps the answers, so later calls read
-	 * them back and a handle never asked for a span resolves nothing. Until it is collected, a
+	 * them back and a handle never asked for a span resolves nothing. It resolves them against
+	 * its tree as that tree stands at the first `span` call; the node collections are
+	 * `readonly`, so a caller that changes one after the derive is outside this contract. Until it is collected, a
 	 * derived handle therefore retains its parent chain: each intermediate document and
 	 * derivation map back to the nearest handle whose spans were resolved when it was derived.
 	 *
@@ -171,7 +173,9 @@ export class HTML implements HTMLInterface {
 	 * that returns its node unchanged shares that subtree instead of copying it, so an
 	 * identity rewrite copies no node. A rewrite that returns one document or element for two
 	 * positions builds a document {@link isHTMLDocument} refuses, because every container holds
-	 * one position; a shared text, comment, or doctype leaf stays valid.
+	 * one position; a shared text, comment, or doctype leaf stays valid. {@link renderHTML}
+	 * writes such a repeated container with no children at its later positions, apart from a
+	 * raw or literal element, which writes its own text at each position.
 	 *
 	 * @param rewrite - The bottom-up node rewrite
 	 * @returns A new handle over the rewritten document
@@ -278,11 +282,12 @@ export class HTML implements HTMLInterface {
 	 * defaults, because distilling narrows content and never widens the security floor; the
 	 * document is re-rooted at its single `main`, or failing that its single `article`, when
 	 * exactly one exists; everything outside `elements` is unwrapped to its children, with one
-	 * space at each edge of an unwrapped `BLOCK_ELEMENTS` member that has children so its
-	 * words stay apart; an attribute-free element wrapping only its own kind collapses, an
-	 * empty element other than a void element, `td`, or `th` is dropped, and every URL
-	 * attribute is resolved against `base` when one is given, keeping its written value when
-	 * the resolved one is a URL `sanitize` refuses; and finally whitespace collapses to single
+	 * space at each edge of an unwrapped `BLOCK_ELEMENTS` member that has children and sits
+	 * beneath no `pre` or `code` element, so its words stay apart; an attribute-free element
+	 * wrapping only its own kind collapses, an empty element other than a void element, `td`,
+	 * or `th` is dropped, and every URL attribute is resolved against `base` when one is given,
+	 * writing the value `sanitizeURL` answers for the resolved URL, or the written value when
+	 * `sanitizeURL` refuses it; and finally whitespace collapses to single
 	 * spaces in every text node outside a `pre` or `code` element, at any depth beneath it.
 	 * The result is a pruned {@link HTMLInterface}, never a string: rendering stays a
 	 * downstream choice, and distilling it again with the same options returns it unchanged.
@@ -312,8 +317,14 @@ export class HTML implements HTMLInterface {
 			)
 			const clean = this.#derive(visibleDocument, visibleDerivations).sanitize()
 			const [rootedDocument, regionDerivations] = extractRegion(clean.document, REGION_ELEMENTS)
+			// Keys ancestry by attribute list: `sanitize` writes one per element, and a rebuilt candidate keeps it.
+			const beneath = new Set(
+				Iterator.from(this.#findLiteralNodes(rootedDocument)).flatMap((node) =>
+					node.category === 'element' ? [node.attributes] : [],
+				),
+			)
 			const [contentDocument, contentDerivations] = pruneDocument(rootedDocument, (node) =>
-				this.#keepContent(node, elements, base),
+				this.#keepContent(node, elements, base, beneath),
 			)
 			const literal = this.#findLiteralNodes(contentDocument)
 			const [collapsedDocument, collapseDerivations] = rewriteDocument(contentDocument, (node) =>
@@ -390,7 +401,7 @@ export class HTML implements HTMLInterface {
 		for (const node of walkNodes(document)) {
 			if (node.category !== 'element' || literal.has(node)) continue
 			if (node.name !== 'pre' && node.name !== 'code') continue
-			for (const inner of walkNodes(node)) literal.add(inner)
+			for (const inner of walkNodes(node)) if (inner !== node) literal.add(inner)
 		}
 		return literal
 	}
@@ -453,6 +464,7 @@ export class HTML implements HTMLInterface {
 		node: HTMLNode,
 		elements: ReadonlySet<string>,
 		base: string | undefined,
+		beneath: ReadonlySet<readonly HTMLAttribute[]>,
 	): readonly HTMLNode[] {
 		if (node.category === 'document') {
 			return [{ category: 'document', children: mergeText(node.children) }]
@@ -461,7 +473,9 @@ export class HTML implements HTMLInterface {
 		if (node.category !== 'element') return []
 		const name = node.name.toLowerCase()
 		if (!elements.has(name)) {
-			return BLOCK_ELEMENTS.includes(name) && node.children.length > 0
+			return BLOCK_ELEMENTS.includes(name) &&
+				node.children.length > 0 &&
+				!beneath.has(node.attributes)
 				? [{ category: 'text', value: ' ' }, ...node.children, { category: 'text', value: ' ' }]
 				: node.children
 		}
@@ -487,15 +501,13 @@ export class HTML implements HTMLInterface {
 		return [kept]
 	}
 
-	// Resolves each URL attribute against the base, keeping the written value where the resolved one fails the floor.
+	// Writes the floor's answer for each resolved URL attribute, or the written value where the floor refuses it.
 	#resolveContentURLs(node: ElementNode, base: string): readonly HTMLAttribute[] {
 		return resolveAttributes(node, base).map((attribute, index) => {
 			const written = node.attributes[index]?.value
-			return written === undefined ||
-				attribute.value === written ||
-				sanitizeURL(attribute.value ?? '', SAFE_URL_SCHEMES) !== ''
-				? attribute
-				: { name: attribute.name, value: written }
+			if (written === undefined || attribute.value === written) return attribute
+			const value = sanitizeURL(attribute.value ?? '', SAFE_URL_SCHEMES)
+			return { name: attribute.name, value: value === '' ? written : value }
 		})
 	}
 }

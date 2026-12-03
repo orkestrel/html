@@ -389,4 +389,29 @@ describe('behavioral collection invariants', () => {
 		expect(Object.isFrozen(PREFORMATTED_ELEMENTS)).toBe(true)
 		expect(IMPLIED_BARRIERS.head?.every((name) => METADATA_ELEMENTS.includes(name))).toBe(true)
 	})
+
+	// F1. HTML § 13.3 "Serializing HTML fragments" writes no end tag for exactly these names.
+	it('lists the void elements the HTML Standard serializes with no end tag', () => {
+		expect(VOID_ELEMENTS.toSorted()).toEqual([
+			'area',
+			'base',
+			'basefont',
+			'bgsound',
+			'br',
+			'col',
+			'embed',
+			'frame',
+			'hr',
+			'img',
+			'input',
+			'keygen',
+			'link',
+			'meta',
+			'param',
+			'source',
+			'track',
+			'wbr',
+		])
+		expect(Object.isFrozen(VOID_ELEMENTS)).toBe(true)
+	})
 })

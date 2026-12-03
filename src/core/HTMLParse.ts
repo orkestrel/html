@@ -63,6 +63,8 @@ export class HTMLParse {
 	readonly #stackPositions = new Map<string, number[]>()
 	readonly #overflow: string[] = []
 	readonly #overflowPositions = new Map<string, number[]>()
+	// Lists every open name `#closes` can answer true for, so an overflow search reads no other name.
+	readonly #closable: readonly string[] = [...Object.keys(IMPLIED_CLOSERS), 'head']
 	readonly #result: HTMLParseResult
 	#index = 0
 	// Latches after a tag scan before a letter fails, because no later `>` then sits outside a closed quote.
@@ -321,7 +323,7 @@ export class HTMLParse {
 			if (!this.#blocked(open, position)) represented = { overflow: false, position }
 		}
 		if (represented !== undefined || this.#overflow.length === 0) return represented
-		const names = [...this.#overflowPositions.keys()]
+		const names = this.#closable
 		let overflow: HTMLOpenPosition | undefined = undefined
 		for (let index = 0; index < names.length; index += 1) {
 			const open = names[index] ?? ''

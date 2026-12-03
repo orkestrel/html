@@ -310,17 +310,18 @@ The differences between the input bytes and the canonical output are enumerated,
 
 **A hand-built AST gets safety, not fidelity.** `renderHTML` accepts any node, including one no parser produced, and refuses rather than emits a construct that would reopen the document:
 
-| Hand-built violation                                           | Rendered as                                     |
-| -------------------------------------------------------------- | ----------------------------------------------- |
-| A void element carrying children                               | `<br>` — the children are ignored               |
-| A raw body that does not end at the close tag written after it | `<script></script>` — the body is dropped whole |
-| An invalid element name                                        | Its children, with no tag at all                |
-| An empty attribute name or one holding whitespace or `"'/<=>`  | Omitted                                         |
-| A colon or non-ASCII attribute name                            | Written, its ASCII letters lowercased           |
-| A literal element holding a non-text child                     | Its text children alone, encoded                |
-| A doctype name that is empty or holds whitespace or `>`        | Nothing                                         |
-| A doctype identifier holding `>`                               | The doctype without that identifier             |
-| A comment body carrying `-->` / `--!>`, or opening `>` / `->`  | Nothing — the comment is dropped WHOLE          |
+| Hand-built violation                                           | Rendered as                                                                |
+| -------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| A void element carrying children                               | `<br>` — the children are ignored                                          |
+| A raw body that does not end at the close tag written after it | `<script></script>` — the body is dropped whole                            |
+| An invalid element name                                        | Its children, with no tag at all                                           |
+| An empty attribute name or one holding whitespace or `"'/<=>`  | Omitted                                                                    |
+| A colon or non-ASCII attribute name                            | Written, its ASCII letters lowercased                                      |
+| A literal element holding a non-text child                     | Its text children alone, encoded                                           |
+| A container at a second position, a cycle included             | No children; a raw or literal element writes its own text at each position |
+| A doctype name that is empty or holds whitespace or `>`        | Nothing                                                                    |
+| A doctype identifier holding `>`                               | The doctype without that identifier                                        |
+| A comment body carrying `-->` / `--!>`, or opening `>` / `->`  | Nothing — the comment is dropped WHOLE                                     |
 
 ## The sanitize floor
 
@@ -352,12 +353,12 @@ The passes run in this order:
 1. **Region and chrome prune.** Every `boilerplate` region is removed with its children (a navigation menu's link text is noise in every reading of the page), as is every element marked `hidden` or `aria-hidden="true"`. The element at nesting level `MAX_DEPTH`, the deepest level the parser builds, keeps no children, so a region the parser flattened into text there is dropped rather than kept as prose.
 2. **Sanitize with the defaults.** Distilling narrows content; it never widens the security floor, and it is not a second security surface with its own opinions.
 3. **Re-root at the sole content region.** `REGION_ELEMENTS` is tried in order — `main`, then `article` — and a name qualifies only when it occurs exactly once. Zero occurrences or several is ambiguous evidence, so the document is left whole rather than guessed at.
-4. **Reduce to the content vocabulary.** Everything outside `elements` unwraps to its children, and an unwrapped `BLOCK_ELEMENTS` member that has children leaves one space at each edge, so `<div>one</div><div>two</div>` renders as `' one two '`, never `'onetwo'`; an attribute-free element whose only child is another element of the same name collapses into that child (`<ul><ul>…</ul></ul>` is one list); an empty element is dropped unless it is a void element, `td`, or `th`, because an empty cell holds a column's position; comments and doctypes end here, being structure rather than content; and when `base` is given, every surviving URL attribute is resolved against it.
+4. **Reduce to the content vocabulary.** Everything outside `elements` unwraps to its children, and an unwrapped `BLOCK_ELEMENTS` member that has children leaves one space at each edge, so `<div>one</div><div>two</div>` renders as `' one two '`, never `'onetwo'`; beneath a `pre` or `code` element it leaves none, so `<pre><div>x</div></pre>` renders as `<pre>x</pre>`; an attribute-free element whose only child is another element of the same name collapses into that child (`<ul><ul>…</ul></ul>` is one list); an empty element is dropped unless it is a void element, `td`, or `th`, because an empty cell holds a column's position; comments and doctypes end here, being structure rather than content; and when `base` is given, every surviving URL attribute is resolved against it.
 5. **Collapse whitespace.** Every text node collapses its whitespace runs to single spaces unless it sits beneath a `pre` or `code` element at any depth, so `<pre>a   <b>b   c</b></pre>` keeps every space, inside the `b` too.
 
 The hidden-content pass runs before the sanitize pass by necessity: `hidden` and `aria-hidden` are outside `SAFE_ATTRIBUTES`, so sanitizing first would consume the evidence the region and chrome prune reads. Pruning more before the floor is applied can never admit anything the floor would have refused, which is why the order is safe as well as necessary.
 
-`base` resolves what survives the sanitize pass — in practice `href` and `cite`, because a resource `src` has already been removed by the sanitize floor — and an unresolvable value is left exactly as written rather than dropped. A resolved value that `sanitizeURL` refuses keeps its written value too, so a `javascript:` or `file:` base turns no relative link into a refused one: `<a href="#top">` distilled against the base `javascript:alert(1)` keeps `#top`. `resolveAttributes` is exported for the caller who wants base resolution over an AST that never went through the floor.
+`base` resolves what survives the sanitize pass — in practice `href` and `cite`, because a resource `src` has already been removed by the sanitize floor — and an unresolvable value is left exactly as written rather than dropped. A resolved value that `sanitizeURL` refuses keeps its written value too, so a `javascript:` or `file:` base turns no relative link into a refused one: `<a href="#top">` distilled against the base `javascript:alert(1)` keeps `#top`. A resolved value that `sanitizeURL` keeps is written as `sanitizeURL` answers it, so a host the URL parser folds into a character reference settles in one pass: `https://A&Amp;B/` resolves to `https://a&amp;b/` and distills to `https://a&b/`. `resolveAttributes` is exported for the caller who wants base resolution over an AST that never went through the floor.
 
 Distilling is idempotent on its own output, and like every other operation here it returns a new handle and never touches the original.
 

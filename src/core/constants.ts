@@ -20,6 +20,8 @@ export const HTML_WHITESPACE = ' \t\n\f\r'
  * close tag for one is discarded.
  *
  * @remarks
+ * The members are the elements HTML Standard § 13.3 "Serializing HTML fragments" writes with
+ * no end tag, the legacy `basefont`, `bgsound`, `frame`, `keygen`, and `param` included.
  * Voidness is looked up here rather than stored on `ElementNode`, so a node can never
  * disagree with its own tag name, and the renderer writes `<br>` (never `<br/>` and never a
  * close tag) for every member.
@@ -35,14 +37,19 @@ export const HTML_WHITESPACE = ' \t\n\f\r'
 export const VOID_ELEMENTS: readonly string[] = Object.freeze([
 	'area',
 	'base',
+	'basefont',
+	'bgsound',
 	'br',
 	'col',
 	'embed',
+	'frame',
 	'hr',
 	'img',
 	'input',
+	'keygen',
 	'link',
 	'meta',
+	'param',
 	'source',
 	'track',
 	'wbr',

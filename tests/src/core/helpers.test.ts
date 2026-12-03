@@ -1674,6 +1674,25 @@ describe('renderHTML', () => {
 		)
 	})
 
+	// Claim 7. A raw or literal element reads its text from the node, so a repeat writes it again.
+	it('writes the text of a repeated raw or literal element at each position', () => {
+		const title: ElementNode = {
+			category: 'element',
+			name: 'title',
+			attributes: [],
+			children: [{ category: 'text', value: 'T' }],
+		}
+		const script: ElementNode = {
+			category: 'element',
+			name: 'script',
+			attributes: [],
+			children: [{ category: 'text', value: 'run()' }],
+		}
+		expect(renderHTML({ category: 'document', children: [title, title, script, script] })).toBe(
+			'<title>T</title><title>T</title><script>run()</script><script>run()</script>',
+		)
+	})
+
 	it('preserves canonical idempotence where renderHTML(parseDocument(renderHTML(d))) equals renderHTML(d)', () => {
 		for (const document of buildHTMLRoundtripCorpus()) {
 			const canonical = renderHTML(document)

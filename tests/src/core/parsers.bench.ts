@@ -13,6 +13,12 @@ const mixedSmall = buildMixedHTMLInput(10_000)
 const mixedLarge = buildMixedHTMLInput(20_000)
 const quotedSmall = "<a '>'".repeat(6_000)
 const quotedLarge = "<a '>'".repeat(24_000)
+const overflowSmall = `${'<div>'.repeat(MAX_DEPTH)}${Array.from({ length: 2_000 }, (_, index) => `<t${index.toString(36)}>`).join('')}`
+const overflowLarge = `${'<div>'.repeat(MAX_DEPTH)}${Array.from({ length: 8_000 }, (_, index) => `<t${index.toString(36)}>`).join('')}`
+// Fixed runs with no warmup, so a quadratic arm finishes; at 4 times the input, linear reads near 4 and quadratic near 16.
+const growthOptions = { time: 0, iterations: 10, warmup: false }
+const growthTimeout = { timeout: 300_000 }
+const growthBar = 10
 
 it('parseDocument — 15,000 repeated raw elements', async ({ bench }) => {
 	await bench('parseDocument — 15,000 repeated raw elements', {}, () => {
@@ -77,16 +83,42 @@ it('parseDocument — mixed pressure at 20,000 per family', async ({ bench }) =>
 	expect(isHTMLDocument(parseDocument(mixedLarge))).toBe(true)
 })
 
-it('parseDocument — 6,000 quoted-`>` tags with no bare close', async ({ bench }) => {
-	await bench('parseDocument — 6,000 quoted-`>` tags with no bare close', {}, () => {
-		parseDocument(quotedSmall)
-	}).run()
-	expect(isHTMLDocument(parseDocument(quotedSmall))).toBe(true)
-})
+it(
+	'parseDocument — quoted-`>` tags with no bare close grow linearly from 6,000 to 24,000',
+	growthTimeout,
+	async ({ bench }) => {
+		const results = await bench.compare(
+			bench('parseDocument — 6,000 quoted-`>` tags with no bare close', {}, () => {
+				parseDocument(quotedSmall)
+			}),
+			bench('parseDocument — 24,000 quoted-`>` tags with no bare close', {}, () => {
+				parseDocument(quotedLarge)
+			}),
+			growthOptions,
+		)
+		const small = results.get('parseDocument — 6,000 quoted-`>` tags with no bare close')
+		const large = results.get('parseDocument — 24,000 quoted-`>` tags with no bare close')
+		expect(large.latency.p50 / small.latency.p50).toBeLessThan(growthBar)
+		expect(isHTMLDocument(parseDocument(quotedLarge))).toBe(true)
+	},
+)
 
-it('parseDocument — 24,000 quoted-`>` tags with no bare close', async ({ bench }) => {
-	await bench('parseDocument — 24,000 quoted-`>` tags with no bare close', {}, () => {
-		parseDocument(quotedLarge)
-	}).run()
-	expect(isHTMLDocument(parseDocument(quotedLarge))).toBe(true)
-})
+it(
+	'parseDocument — distinct names past `MAX_DEPTH` grow linearly from 2,000 to 8,000',
+	growthTimeout,
+	async ({ bench }) => {
+		const results = await bench.compare(
+			bench('parseDocument — 2,000 distinct names past MAX_DEPTH', {}, () => {
+				parseDocument(overflowSmall)
+			}),
+			bench('parseDocument — 8,000 distinct names past MAX_DEPTH', {}, () => {
+				parseDocument(overflowLarge)
+			}),
+			growthOptions,
+		)
+		const small = results.get('parseDocument — 2,000 distinct names past MAX_DEPTH')
+		const large = results.get('parseDocument — 8,000 distinct names past MAX_DEPTH')
+		expect(large.latency.p50 / small.latency.p50).toBeLessThan(growthBar)
+		expect(isHTMLDocument(parseDocument(overflowLarge))).toBe(true)
+	},
+)
