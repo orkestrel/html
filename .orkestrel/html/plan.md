@@ -37,7 +37,19 @@ The design round rules each row. Evidence is `tmp/units/perf-evidence.md` for th
 | P3 | Tree passes: `pruneDocument`, `walkNodes`, `mergeText`, `collapseText`, and distill's repeated whole-tree walks, in counted forms | open | | Profiles: sanitize, distill |
 | P4 | Provenance derivation on every shaping result (`#derive`, `#traceSpan`, `resolveDerivations`) | open | | Profiles: sanitize, distill |
 | P5 | `renderHTML` and `renderText` growth on attribute-heavy and nested-formatting input | open | | Census |
-| Q1 | The correctness, safety, code-quality, and test-sufficiency findings of the audit, one row each | open | | the audit report |
+| Q1.1 | D1: a doctype identifier holding `>` survives sanitize and reopens the document in a browser | open | | `tmp/units/audit-report.md` D1 |
+| Q1.2 | D2: `xmp`, `noembed`, and `noframes` are missing from `UNSAFE_ELEMENTS`, so a widened allowlist opens a handler | open | | D2 |
+| Q1.3 | D3: `renderHTML` emits a raw body whose close sequence ends in `/` | open | | D3 |
+| Q1.4 | D4: content past `MAX_DEPTH` slips through the sanitize floor and the distill prune as text | open | | D4 |
+| Q1.5 | D5: `distill` with `base` writes refused schemes and loses idempotence | open | | D5 |
+| Q1.6 | D6: `distill` collapses whitespace in inline elements nested in `pre` or `code` | open | | D6 |
+| Q1.7 | D7: the AST fixpoint law fails on namespaced and non-ASCII attribute names, invalid doctype names, and a U+00A0 after a raw close | open | | D7 |
+| Q1.8 | D8: sanitize is not a fixpoint on a URL with a control inside a character reference | open | | D8 |
+| Q1.9 | D9: the sanitize fixpoint fails through a reparse when an unwrapped barrier exposes a block | open | | D9 |
+| Q1.10 | D10: parse cost is quadratic on a quoted `>` with no bare close | open | | D10 |
+| Q1.11 | D11: a guard-valid document that shares one node at several positions renders, walks, and folds incompletely | open | | D11 |
+| Q1.12 | Code quality: untyped `throw new Error`, unexported `HTMLParse` and `HTMLStream`, forwarding `walk` and `fold`, the spine duplicated four times, an inline literal union, `attributeOf` and the non-guard `is*` names, multi-line comments, and exports without `@example` | open | | audit § Code quality |
+| Q1.13 | Test sufficiency: assertions that cannot fail and the corpus gaps behind D1 to D11 | open | | audit § Test sufficiency |
 | Q2 | Guide truth: no false sentence in `guides/html.md`, the README, or a TSDoc block | open | | the audit report |
 | Q3 | `sanitize` unwraps `title` into body text: `<html><head><title>Weekly</title></head><body><p>B</p></body></html>` sanitizes to `Weekly<p>B</p>` | open | | `/home/user/msg/tmp/probes/html-layer.ts` on 0.0.20 |
 | Q4 | An unclosed `head` never closes: `<head><title>T</title><p>Body text</p>` parses with the `p` inside `head`, so a consumer's `head` prune empties the body | open | | the same probe |
@@ -80,7 +92,7 @@ None recorded.
 
 - bec4eac adopts scaffold 0.0.154 and test 0.0.54; the release chain passes on that tree (`tmp/units/adopt-chain`).
 - Census on the 0.0.20 build and profiles on bec4eac read 2026-12-03.
-- The audit lane runs on `tmp/units/audit-brief.md`.
+- The audit ran 2026-12-03 on `tmp/units/audit-brief.md` and confirmed 11 defects (`tmp/units/audit-report.md`): D1, D2, and D5 put a live handler or a refused scheme into sanitized or distilled output, and D10 is a quadratic parse. The design round runs on `tmp/units/design-brief.md`.
 - msg's HTML layer (msg plan § HTML layer) pins `^0.0.21` and relies on the Q3 and Q4 rulings; Q3 to Q6 come from msg's design reconciliation of 2026-12-03.
 
 ## Sequence

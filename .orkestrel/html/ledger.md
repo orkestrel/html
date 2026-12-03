@@ -5,4 +5,5 @@
 | 2026-12-03 | Campaign scope: html joins the msg campaign for quality and performance | user | this plan |
 | 2026-12-03 | Adoption: scaffold 0.0.154 and test 0.0.54, release chain exit 0 | Orchestrator, Claude Opus 5.5 | bec4eac |
 | 2026-12-03 | Evidence: census over ten input shapes and CPU profiles of parse, sanitize, and distill | Orchestrator, Claude Opus 5.5 | `tmp/units/perf-evidence.md`, this plan |
-| 2026-12-03 | audit: correctness and quality audit with a Chromium reparse oracle | opus, Claude Opus 5.5, objective lane | the design reconciliation commit |
+| 2026-12-03 | audit: correctness and quality audit with a Chromium reparse oracle; 11 defects confirmed | opus, Claude Opus 5.5, objective lane | `tmp/units/audit-report.md`, this plan |
+| 2026-12-03 | design-subjective and design-objective: design round on rows P1 to P5 and Q1 to Q6 | planner, Claude Opus 5.5 | the design reconciliation commit |
