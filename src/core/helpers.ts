@@ -18,6 +18,7 @@ import type {
 	HTMLSpan,
 	HTMLStartTag,
 	HTMLTag,
+	HTMLTextMode,
 	TextNode,
 } from './types.js'
 import { attempt, isFiniteNumber, isFunction, isInteger } from '@orkestrel/contract'
@@ -26,6 +27,7 @@ import {
 	LITERAL_ELEMENTS,
 	MAX_DEPTH,
 	NAMED_ENTITIES,
+	PREFORMATTED_ELEMENTS,
 	RAW_ELEMENTS,
 	SAFE_URL_SCHEMES,
 	TABLE_ALIGNMENTS,
@@ -1059,14 +1061,23 @@ export function renderHTML(node: HTMLNode): string {
  *
  * @remarks
  * Block and line-break elements contribute newline boundaries, adjacent table cells use
- * tabs, and adjacent table rows use newlines. Whitespace collapses outside `pre` elements
- * and remains verbatim inside them. Script and style bodies are excluded; title and
- * textarea text remains. Heading level, link destination, list marker, nesting depth, image
- * attributes, code fence, and code language are all lossy: this is the projection that
- * keeps the reading order and drops the rest.
+ * tabs, and adjacent table rows use newlines. Whitespace collapses outside `pre`, `listing`,
+ * and `textarea` elements and remains verbatim inside them. Script and style bodies are
+ * excluded; title and textarea text remains. A text node shared by several positions renders
+ * at each of them, and a container reached a second time renders its boundaries with no
+ * children. Heading level, link destination, list marker, nesting depth, image attributes,
+ * code fence, and code language are all lossy: this is the projection that keeps the reading
+ * order and drops the rest.
  *
  * @param node - The node or document to project
  * @returns Structural plain text
+ *
+ * @example
+ * ```ts
+ * import { parseDocument, renderText } from '@orkestrel/html'
+ *
+ * renderText(parseDocument('<p>a  b</p><pre>a  b</pre>')) // 'a b\na  b'
+ * ```
  */
 export function renderText(node: HTMLNode): string {
 	const outcome = attempt(() => {
@@ -1087,11 +1098,8 @@ export function renderText(node: HTMLNode): string {
 				preserved: false,
 			},
 		]
-		const segments: Array<{
-			readonly value: string
-			readonly mode: 'normal' | 'preserved' | 'cell' | 'row'
-		}> = []
-		const visited = new WeakSet<object>()
+		const segments: Array<{ readonly value: string; readonly mode: HTMLTextMode }> = []
+		const expanded = new WeakSet<object>()
 		const tables = new WeakSet<object>()
 		const rows = new WeakSet<object>()
 		while (stack.length > 0) {
@@ -1108,10 +1116,9 @@ export function renderText(node: HTMLNode): string {
 				}
 				continue
 			}
-			if (visited.has(current)) continue
-			visited.add(current)
 			if (current.category === 'text') {
-				const value = frame.preserved ? current.value : current.value.replace(/\s+/g, ' ')
+				// A lone space already reads as one space, so only a longer or other run is rewritten.
+				const value = frame.preserved ? current.value : current.value.replace(/\s{2,}|[^\S ]/g, ' ')
 				if (frame.preserved || value !== '') {
 					segments.push({ value, mode: frame.preserved ? 'preserved' : 'normal' })
 				}
@@ -1121,7 +1128,8 @@ export function renderText(node: HTMLNode): string {
 			const name = current.category === 'element' ? current.name.toLowerCase() : undefined
 			if (name !== undefined && RAW_ELEMENTS.includes(name)) continue
 			const table = current.category === 'element' && name === 'table' ? current : frame.table
-			const preserved = frame.preserved || name === 'pre'
+			const preserved =
+				frame.preserved || (name !== undefined && PREFORMATTED_ELEMENTS.includes(name))
 			if (name === 'tr' && table !== undefined) {
 				if (tables.has(table)) segments.push({ value: '\n', mode: 'row' })
 				else tables.add(table)
@@ -1150,6 +1158,8 @@ export function renderText(node: HTMLNode): string {
 				table,
 				preserved: frame.preserved,
 			})
+			if (expanded.has(current)) continue
+			expanded.add(current)
 			const depth = current.category === 'document' ? 0 : frame.depth + 1
 			const length = current.children.length
 			for (const offset of Array.from({ length }).keys()) {
@@ -1182,10 +1192,10 @@ export function renderText(node: HTMLNode): string {
 		return grouped
 			.map((segment, index) => {
 				if (segment.mode !== 'normal') return segment.value
-				const normalized = segment.value
-					.replace(/[ \t]*\n[ \t]*/g, '\n')
-					.replace(/\n+/g, '\n')
-					.replace(/ +/g, ' ')
+				// Normal text holds only spaces and line feeds as whitespace, the two runs this rewrites.
+				const normalized = segment.value.replace(/ +\n[ \n]*|\n[ \n]+| {2,}/g, (run) =>
+					run.includes('\n') ? '\n' : ' ',
+				)
 				const previous = grouped[index - 1]
 				const following = grouped[index + 1]
 				const text =
@@ -1754,13 +1764,28 @@ export function scanHTMLAttributeValue(
 /**
  * Renders one HTML node from its already-rendered children.
  *
+ * @remarks
+ * Every element, attribute, and doctype name folds through {@link lowercaseASCII}. An element
+ * name outside `[a-z][a-z0-9:-]*` unwraps to its children. An attribute name that is empty or
+ * holds tab, line feed, form feed, carriage return, space, `"`, `'`, `/`, `<`, `=`, or `>` is
+ * omitted. A doctype whose name is empty or holds one of those whitespace characters or `>`
+ * renders nothing, and a public or system identifier holding `>` or both quote characters is
+ * omitted. A raw element writes its text children verbatim, and nothing between its tags when
+ * {@link findRawClose} finds its close tag in them. A literal element writes its encoded text
+ * children and nothing else. A `pre`, `listing`, or `textarea` whose content starts with a
+ * line feed gains one more after its start tag, the one the parser drops.
+ *
  * @param node - The node whose own markup to render
  * @param children - The rendered child values
  * @returns Canonical markup, with unsafe raw text and invalid leaf markup refused
  *
  * @example
  * ```ts
+ * import { renderHTMLPart } from '@orkestrel/html'
+ *
  * renderHTMLPart({ category: 'text', value: '<' }, []) // '&lt;'
+ * renderHTMLPart({ category: 'element', name: 'pre', attributes: [], children: [] }, ['\nx'])
+ * // '<pre>\n\nx</pre>'
  * ```
  */
 export function renderHTMLPart(node: HTMLNode, children: readonly string[]): string {
@@ -1777,33 +1802,38 @@ export function renderHTMLPart(node: HTMLNode, children: readonly string[]): str
 				? ''
 				: `<!--${node.value}-->`
 		case 'doctype': {
-			const name = node.name.toLowerCase()
-			if (!/^[a-z][a-z0-9:-]*$/.test(name)) return ''
-			const publicSafe =
-				node.public !== undefined && (!node.public.includes('"') || !node.public.includes("'"))
-			const systemSafe =
-				node.system !== undefined && (!node.system.includes('"') || !node.system.includes("'"))
-			const identifiers: string[] = []
-			if (publicSafe && node.public !== undefined) {
-				const quote = node.public.includes('"') ? "'" : '"'
-				identifiers.push(` PUBLIC ${quote}${node.public}${quote}`)
-				if (systemSafe && node.system !== undefined) {
-					const systemQuote = node.system.includes('"') ? "'" : '"'
-					identifiers.push(` ${systemQuote}${node.system}${systemQuote}`)
-				}
-			} else if (systemSafe && node.system !== undefined) {
-				const quote = node.system.includes('"') ? "'" : '"'
-				identifiers.push(` SYSTEM ${quote}${node.system}${quote}`)
-			}
-			return `<!DOCTYPE ${name}${identifiers.join('')}>`
+			const name = lowercaseASCII(node.name)
+			if (name.length === 0 || /[\t\n\f\r >]/.test(name)) return ''
+			const publicValue =
+				node.public === undefined ||
+				node.public.includes('>') ||
+				(node.public.includes('"') && node.public.includes("'"))
+					? undefined
+					: node.public
+			const systemValue =
+				node.system === undefined ||
+				node.system.includes('>') ||
+				(node.system.includes('"') && node.system.includes("'"))
+					? undefined
+					: node.system
+			const publicQuote = publicValue?.includes('"') ? "'" : '"'
+			const systemQuote = systemValue?.includes('"') ? "'" : '"'
+			const system = systemValue === undefined ? '' : `${systemQuote}${systemValue}${systemQuote}`
+			const identifiers =
+				publicValue !== undefined
+					? ` PUBLIC ${publicQuote}${publicValue}${publicQuote}${system === '' ? '' : ` ${system}`}`
+					: system === ''
+						? ''
+						: ` SYSTEM ${system}`
+			return `<!DOCTYPE ${name}${identifiers}>`
 		}
 		case 'element': {
-			const name = node.name.toLowerCase()
+			const name = lowercaseASCII(node.name)
 			if (!/^[a-z][a-z0-9:-]*$/.test(name)) return children.join('')
 			const attributes = Iterator.from(node.attributes)
 				.map((attribute) => {
-					const key = attribute.name.toLowerCase()
-					if (key.length === 0 || /[\s=/"':<>]/.test(key)) return ''
+					const key = lowercaseASCII(attribute.name)
+					if (key.length === 0 || /[\t\n\f\r "'/<=>]/.test(key)) return ''
 					return attribute.value === undefined
 						? ` ${key}`
 						: ` ${key}="${encodeAttribute(attribute.value)}"`
@@ -1811,22 +1841,25 @@ export function renderHTMLPart(node: HTMLNode, children: readonly string[]): str
 				.toArray()
 				.join('')
 			if (VOID_ELEMENTS.includes(name)) return `<${name}${attributes}>`
-			if (RAW_ELEMENTS.includes(name)) {
-				const body = Iterator.from(node.children)
-					.filter((child): child is TextNode => child.category === 'text')
-					.map((child) => child.value)
-					.toArray()
-					.join('')
-				const lower = body.toLowerCase()
-				const marker = `</${name}`
-				const unsafe = Iterator.from(lower.matchAll(/</g)).some((match) => {
-					if (!lower.startsWith(marker, match.index)) return false
-					const boundary = lower[match.index + marker.length]
-					return boundary === '>' || (boundary !== undefined && /\s/.test(boundary))
-				})
-				return `<${name}${attributes}>${unsafe ? '' : body}</${name}>`
-			}
-			return `<${name}${attributes}>${children.join('')}</${name}>`
+			const raw = RAW_ELEMENTS.includes(name)
+			const text =
+				raw || LITERAL_ELEMENTS.includes(name)
+					? Iterator.from(node.children)
+							.filter((child): child is TextNode => child.category === 'text')
+							.map((child) => child.value)
+							.toArray()
+							.join('')
+					: undefined
+			const content =
+				text === undefined
+					? children.join('')
+					: !raw
+						? encodeText(text)
+						: findRawClose(text, name, 0) === undefined
+							? text
+							: ''
+			const feed = PREFORMATTED_ELEMENTS.includes(name) && content.startsWith('\n') ? '\n' : ''
+			return `<${name}${attributes}>${feed}${content}</${name}>`
 		}
 	}
 }

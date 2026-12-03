@@ -314,6 +314,20 @@ export type HTMLRewriteHandler = (node: HTMLNode) => HTMLNode
 export type HTMLPruneHandler = (node: HTMLNode) => readonly HTMLNode[]
 
 /**
+ * Names how `renderText` writes one segment of its output - `normal` text collapses its
+ * whitespace and trims at a table boundary, `preserved` text keeps every character, `cell`
+ * is the tab between two cells of a row, and `row` is the line feed between two rows of a table.
+ *
+ * @example
+ * ```ts
+ * import type { HTMLTextMode } from '@orkestrel/html'
+ *
+ * const mode: HTMLTextMode = 'preserved' // the text beneath a `pre`, `listing`, or `textarea`
+ * ```
+ */
+export type HTMLTextMode = 'normal' | 'preserved' | 'cell' | 'row'
+
+/**
  * Describes the options for {@link HTMLInterface.sanitize}. Each allowlist key replaces its
  * default rather than extending it, so a caller who passes one narrows or redirects that
  * one axis and leaves the others alone.

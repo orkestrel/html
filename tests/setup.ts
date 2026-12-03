@@ -17,11 +17,15 @@ import type {
 	HTMLSpan,
 	HTMLStartTag,
 	HTMLTag,
+	HTMLTextMode,
 	TextNode,
 } from '@src/core'
 import type { MatrixCase } from '@orkestrel/test'
 import { attempt, isFiniteNumber, isInteger, seededRandom } from '@orkestrel/contract'
 import {
+	BLOCK_ELEMENTS,
+	encodeAttribute,
+	encodeText,
 	findOpenPosition,
 	HTML_WHITESPACE,
 	IMPLIED_BARRIERS,
@@ -41,6 +45,7 @@ import {
 	SAFE_ELEMENTS,
 	SAFE_URL_SCHEMES,
 	scanComment,
+	TABLE_CELL_ELEMENTS,
 	UNSAFE_ELEMENTS,
 	URL_ATTRIBUTES,
 	VOID_ELEMENTS,
@@ -1124,6 +1129,211 @@ export function renderBaselineHTML(node: HTMLNode): string {
 			values.push(value)
 		}
 		return ''
+	})
+	return outcome.success ? outcome.value : ''
+}
+
+/**
+ * Renders one node in the bec4eac form of `renderHTMLPart`, the oracle its D1, D3, D7, and Q5
+ * repair equals outside those rows.
+ *
+ * @param node - The node whose own markup to render
+ * @param children - The rendered child values
+ * @returns The bec4eac markup
+ */
+export function renderBaselineHTMLPart(node: HTMLNode, children: readonly string[]): string {
+	switch (node.category) {
+		case 'document':
+			return children.join('')
+		case 'text':
+			return encodeText(node.value)
+		case 'comment':
+			return node.value.includes('-->') ||
+				node.value.includes('--!>') ||
+				node.value.startsWith('>') ||
+				node.value.startsWith('->')
+				? ''
+				: `<!--${node.value}-->`
+		case 'doctype': {
+			const name = node.name.toLowerCase()
+			if (!/^[a-z][a-z0-9:-]*$/.test(name)) return ''
+			const publicSafe =
+				node.public !== undefined && (!node.public.includes('"') || !node.public.includes("'"))
+			const systemSafe =
+				node.system !== undefined && (!node.system.includes('"') || !node.system.includes("'"))
+			const identifiers: string[] = []
+			if (publicSafe && node.public !== undefined) {
+				const quote = node.public.includes('"') ? "'" : '"'
+				identifiers.push(` PUBLIC ${quote}${node.public}${quote}`)
+				if (systemSafe && node.system !== undefined) {
+					const systemQuote = node.system.includes('"') ? "'" : '"'
+					identifiers.push(` ${systemQuote}${node.system}${systemQuote}`)
+				}
+			} else if (systemSafe && node.system !== undefined) {
+				const quote = node.system.includes('"') ? "'" : '"'
+				identifiers.push(` SYSTEM ${quote}${node.system}${quote}`)
+			}
+			return `<!DOCTYPE ${name}${identifiers.join('')}>`
+		}
+		case 'element': {
+			const name = node.name.toLowerCase()
+			if (!/^[a-z][a-z0-9:-]*$/.test(name)) return children.join('')
+			const attributes = Iterator.from(node.attributes)
+				.map((attribute) => {
+					const key = attribute.name.toLowerCase()
+					if (key.length === 0 || /[\s=/"':<>]/.test(key)) return ''
+					return attribute.value === undefined
+						? ` ${key}`
+						: ` ${key}="${encodeAttribute(attribute.value)}"`
+				})
+				.toArray()
+				.join('')
+			if (VOID_ELEMENTS.includes(name)) return `<${name}${attributes}>`
+			if (RAW_ELEMENTS.includes(name)) {
+				const body = Iterator.from(node.children)
+					.filter((child): child is TextNode => child.category === 'text')
+					.map((child) => child.value)
+					.toArray()
+					.join('')
+				const lower = body.toLowerCase()
+				const marker = `</${name}`
+				const unsafe = Iterator.from(lower.matchAll(/</g)).some((match) => {
+					if (!lower.startsWith(marker, match.index)) return false
+					const boundary = lower[match.index + marker.length]
+					return boundary === '>' || (boundary !== undefined && /\s/.test(boundary))
+				})
+				return `<${name}${attributes}>${unsafe ? '' : body}</${name}>`
+			}
+			return `<${name}${attributes}>${children.join('')}</${name}>`
+		}
+	}
+}
+
+/**
+ * Projects a node in the bec4eac form of `renderText`, the oracle its Q5, D11, and P5 repair
+ * equals outside those rows.
+ *
+ * @param node - The node or document to project
+ * @returns The bec4eac plain text
+ */
+export function renderBaselineText(node: HTMLNode): string {
+	const outcome = attempt(() => {
+		const stack: Array<{
+			readonly node: HTMLNode
+			readonly depth: number
+			readonly final: boolean
+			readonly parent: ElementNode | undefined
+			readonly table: ElementNode | undefined
+			readonly preserved: boolean
+		}> = [{ node, depth: -1, final: false, parent: undefined, table: undefined, preserved: false }]
+		const segments: Array<{ readonly value: string; readonly mode: HTMLTextMode }> = []
+		const visited = new WeakSet<object>()
+		const tables = new WeakSet<object>()
+		const rows = new WeakSet<object>()
+		while (stack.length > 0) {
+			const frame = stack.pop()
+			if (frame === undefined) continue
+			const current = frame.node
+			if (frame.final) {
+				if (current.category === 'element') {
+					const name = current.name.toLowerCase()
+					const tableRole = name === 'tr' || TABLE_CELL_ELEMENTS.includes(name)
+					if (!tableRole && (BLOCK_ELEMENTS.includes(name) || name === 'br')) {
+						segments.push({ value: '\n', mode: 'normal' })
+					}
+				}
+				continue
+			}
+			if (visited.has(current)) continue
+			visited.add(current)
+			if (current.category === 'text') {
+				const value = frame.preserved ? current.value : current.value.replace(/\s+/g, ' ')
+				if (frame.preserved || value !== '') {
+					segments.push({ value, mode: frame.preserved ? 'preserved' : 'normal' })
+				}
+				continue
+			}
+			if (current.category !== 'document' && current.category !== 'element') continue
+			const name = current.category === 'element' ? current.name.toLowerCase() : undefined
+			if (name !== undefined && RAW_ELEMENTS.includes(name)) continue
+			const table = current.category === 'element' && name === 'table' ? current : frame.table
+			const preserved = frame.preserved || name === 'pre'
+			if (name === 'tr' && table !== undefined) {
+				if (tables.has(table)) segments.push({ value: '\n', mode: 'row' })
+				else tables.add(table)
+			}
+			if (
+				name !== undefined &&
+				TABLE_CELL_ELEMENTS.includes(name) &&
+				frame.parent !== undefined &&
+				frame.parent.name.toLowerCase() === 'tr'
+			) {
+				if (rows.has(frame.parent)) segments.push({ value: '\t', mode: 'cell' })
+				else rows.add(frame.parent)
+			}
+			const boundary =
+				name !== undefined &&
+				name !== 'tr' &&
+				!TABLE_CELL_ELEMENTS.includes(name) &&
+				(BLOCK_ELEMENTS.includes(name) || name === 'br')
+			if (boundary) segments.push({ value: '\n', mode: 'normal' })
+			if (frame.depth >= MAX_DEPTH) continue
+			stack.push({
+				node: current,
+				depth: frame.depth,
+				final: true,
+				parent: frame.parent,
+				table,
+				preserved: frame.preserved,
+			})
+			const depth = current.category === 'document' ? 0 : frame.depth + 1
+			const length = current.children.length
+			for (const offset of Array.from({ length }).keys()) {
+				const child = current.children[length - offset - 1]
+				if (child !== undefined) {
+					stack.push({
+						node: child,
+						depth,
+						final: false,
+						parent: current.category === 'element' ? current : undefined,
+						table,
+						preserved,
+					})
+				}
+			}
+		}
+		const starts = segments.flatMap((segment, index) =>
+			segment.mode === 'normal' && segments[index - 1]?.mode === 'normal' ? [] : [index],
+		)
+		const grouped = starts.flatMap((start, index) => {
+			const first = segments[start]
+			if (first === undefined) return []
+			const value = segments
+				.slice(start, starts[index + 1])
+				.map((segment) => segment.value)
+				.join('')
+			return [{ value, mode: first.mode }]
+		})
+		return grouped
+			.map((segment, index) => {
+				if (segment.mode !== 'normal') return segment.value
+				const normalized = segment.value
+					.replace(/[ \t]*\n[ \t]*/g, '\n')
+					.replace(/\n+/g, '\n')
+					.replace(/ +/g, ' ')
+				const previous = grouped[index - 1]
+				const following = grouped[index + 1]
+				const text =
+					index === 0 || previous?.mode === 'cell' || previous?.mode === 'row'
+						? normalized.trimStart()
+						: normalized
+				return index === grouped.length - 1 ||
+					following?.mode === 'cell' ||
+					following?.mode === 'row'
+					? text.trimEnd()
+					: text
+			})
+			.join('')
 	})
 	return outcome.success ? outcome.value : ''
 }

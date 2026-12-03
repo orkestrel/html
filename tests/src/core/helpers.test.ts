@@ -1,13 +1,22 @@
-import type { ElementNode, HTMLDocument, HTMLHandlerMap, HTMLNode, HTMLStartTag } from '@src/core'
+import type {
+	DoctypeNode,
+	ElementNode,
+	HTMLDocument,
+	HTMLHandlerMap,
+	HTMLNode,
+	HTMLStartTag,
+} from '@src/core'
 import {
 	MAX_DEPTH,
 	NAMED_ENTITIES,
+	RAW_ELEMENTS,
 	REGION_ELEMENTS,
 	SAFE_ATTRIBUTES,
 	SAFE_URL_SCHEMES,
 	attributeOf,
 	collapseSpace,
 	collapseText,
+	createHTML,
 	decodeEntities,
 	encodeAttribute,
 	encodeText,
@@ -86,6 +95,8 @@ import {
 	projectSpanOracle,
 	pruneBaselineDocument,
 	renderBaselineHTML,
+	renderBaselineHTMLPart,
+	renderBaselineText,
 	rewriteBaselineDocument,
 	scanAttributesOracle,
 	scanHTMLAttributeValueOracle,
@@ -1419,17 +1430,170 @@ describe('renderHTML', () => {
 		expect(renderHTML(script)).toBe('<script></script>')
 	})
 
-	it('drops colon-bearing attributes from a hand-built element', () => {
+	it('writes a namespaced attribute name from a hand-built element, folded to ASCII lowercase', () => {
 		const element: ElementNode = {
 			category: 'element',
 			name: 'a',
 			attributes: [
-				{ name: 'xlink:href', value: 'javascript:alert(1)' },
+				{ name: 'XLINK:HREF', value: '#icon' },
 				{ name: 'title', value: 'safe' },
 			],
 			children: [{ category: 'text', value: 'link' }],
 		}
-		expect(renderHTML(element)).toBe('<a title="safe">link</a>')
+		expect(renderHTML(element)).toBe('<a xlink:href="#icon" title="safe">link</a>')
+	})
+
+	it('omits an attribute name that is empty or holds HTML whitespace, `=`, `/`, a quote, `<`, or `>`', () => {
+		const names = [
+			'',
+			'a b',
+			'a\tb',
+			'a\nb',
+			'a\fb',
+			'a\rb',
+			'a=b',
+			'a/b',
+			'a"b',
+			"a'b",
+			'a<b',
+			'a>b',
+		]
+		for (const name of names) {
+			const element: ElementNode = {
+				category: 'element',
+				name: 'p',
+				attributes: [
+					{ name, value: 'refused' },
+					{ name: 'id', value: 'kept' },
+				],
+				children: [],
+			}
+			expect(renderHTML(element)).toBe('<p id="kept"></p>')
+		}
+	})
+
+	it('preserves the AST fixpoint on namespaced, non-ASCII, and no-break-space attribute names and on free-form doctype names', () => {
+		const sources = [
+			'<p xml:lang="en">x</p>',
+			'<a xlink:href="#a">x</a>',
+			'<p dÄta="1">x</p>',
+			'<p d ta="1">x</p>',
+			'<!DOCTYPE html5!>',
+			'<!doctype my_html>',
+		]
+		for (const source of sources) {
+			const document = parseDocument(source)
+			expect(parseDocument(renderHTML(document))).toEqual(document)
+		}
+	})
+
+	it('keeps a raw body whose close-tag name a no-break space ends, and its AST fixpoint', () => {
+		const script: ElementNode = {
+			category: 'element',
+			name: 'script',
+			attributes: [],
+			children: [{ category: 'text', value: 'a</script x' }],
+		}
+		expect(renderHTML(script)).toBe('<script>a</script x</script>')
+		const document = parseDocument('<script>a</script x</script>')
+		expect(parseDocument(renderHTML(document))).toEqual(document)
+	})
+
+	it('drops a raw body holding its close tag ended by `/`, HTML whitespace, or `>`', () => {
+		for (const value of ['a</script/b', 'a</SCRIPT b', 'a</script>b', 'a</ScRiPt\fb']) {
+			const script: ElementNode = {
+				category: 'element',
+				name: 'script',
+				attributes: [],
+				children: [{ category: 'text', value }],
+			}
+			expect(renderHTML(script)).toBe('<script></script>')
+		}
+		const style: ElementNode = {
+			category: 'element',
+			name: 'style',
+			attributes: [],
+			children: [{ category: 'text', value: '</style/><img src=x onerror=alert(1)>' }],
+		}
+		expect(renderHTML(style)).toBe('<style></style>')
+	})
+
+	it('renders a literal element as its encoded text children alone', () => {
+		const title: ElementNode = {
+			category: 'element',
+			name: 'title',
+			attributes: [],
+			children: [
+				{ category: 'text', value: 'a</title>' },
+				{ category: 'element', name: 'b', attributes: [], children: [] },
+			],
+		}
+		expect(renderHTML(title)).toBe('<title>a&lt;/title&gt;</title>')
+	})
+
+	it('omits a doctype public or system identifier holding `>` and folds the name to ASCII lowercase', () => {
+		const doctypes: readonly DoctypeNode[] = [
+			{
+				category: 'doctype',
+				name: 'HTML',
+				public: '-//W3C//DTD HTML 4.01//EN',
+				system: 'legacy.dtd',
+			},
+			{
+				category: 'doctype',
+				name: 'html',
+				public: 'a><img src=x onerror=alert(1)>',
+				system: 'legacy.dtd',
+			},
+			{
+				category: 'doctype',
+				name: 'html',
+				public: '-//W3C//DTD HTML 4.01//EN',
+				system: "a'><img src=x onerror=alert(1)>",
+			},
+			{ category: 'doctype', name: 'html', system: 'a"><img src=x onerror=alert(1)>' },
+		]
+		expect(doctypes.map((doctype) => renderHTML(doctype))).toEqual([
+			'<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.01//EN" "legacy.dtd">',
+			'<!DOCTYPE html SYSTEM "legacy.dtd">',
+			'<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.01//EN">',
+			'<!DOCTYPE html>',
+		])
+	})
+
+	it('renders nothing for a doctype name that is empty or holds HTML whitespace or `>`', () => {
+		for (const name of ['', 'ht ml', 'html\t', 'html\n', 'html\f', 'html\r', 'html>', '>']) {
+			expect(renderHTML({ category: 'doctype', name })).toBe('')
+		}
+	})
+
+	it('sanitizes a doctype identifier holding `>` to output that reparses to the sanitized AST', () => {
+		const sources = [
+			'<!DOCTYPE html PUBLIC "a><img src=x onerror=alert(1)>">',
+			"<!DOCTYPE html SYSTEM 'a><img src=x onerror=alert(1)>'>",
+		]
+		for (const source of sources) {
+			const sanitized = createHTML(source).sanitize().document
+			const rendered = renderHTML(sanitized)
+			expect(parseDocument(rendered)).toEqual(sanitized)
+			expect(rendered).not.toContain('onerror')
+		}
+		const document: HTMLDocument = {
+			category: 'document',
+			children: [{ category: 'doctype', name: 'html', public: 'a><img src=x onerror=alert(1)>' }],
+		}
+		const sanitized = createHTML(document).sanitize().document
+		const rendered = renderHTML(sanitized)
+		expect(parseDocument(rendered)).toEqual(sanitized)
+		expect(parseDocument(rendered).children.some((node) => node.category === 'element')).toBe(false)
+	})
+
+	it('writes the line feed a `pre`, `listing`, or `textarea` needs to keep its first text', () => {
+		for (const name of ['pre', 'listing', 'textarea']) {
+			const document = parseDocument(`<${name}>\n\nx</${name}>`)
+			expect(renderHTML(document)).toBe(`<${name}>\n\nx</${name}>`)
+			expect(parseDocument(renderHTML(document))).toEqual(document)
+		}
 	})
 
 	it('unwraps an invalid element name instead of writing an unsafe tag', () => {
@@ -1485,11 +1649,66 @@ describe('renderText', () => {
 		expect(renderText(document)).toBe('Alpha beta\nGamma\nDelta\nEpsilon')
 	})
 
-	it('excludes raw script and style text while retaining title and textarea text', () => {
+	it('excludes raw script and style text while retaining title text and verbatim textarea text', () => {
 		const document = parseDocument(
 			'<script>bad</script><style>worse</style><title>Title </title><textarea> Area</textarea>',
 		)
-		expect(renderText(document)).toBe('Title Area')
+		expect(renderText(document)).toBe('Title  Area')
+	})
+
+	it('keeps the whitespace beneath a `pre`, `listing`, or `textarea`', () => {
+		for (const name of ['pre', 'listing', 'textarea']) {
+			expect(renderText(parseDocument(`<${name}>a  b</${name}>`))).toBe('a  b')
+		}
+	})
+
+	it('renders a shared text node at each position and a repeated container without its children', () => {
+		expect(renderText(buildSharedHTMLDocument())).toBe('DONE\nDONE\nmark')
+	})
+})
+
+describe('renderer equivalence', () => {
+	it('answers as the bec4eac `renderHTMLPart` and `renderText` do outside the D7 and D11 inputs', () => {
+		const sources = [
+			...buildHTMLDifferentialSources(),
+			...buildHTMLSanitizerCorpus().map((entry) => entry.source),
+			...buildHTMLAlphabetSources('<p>/ "=\n!-', 3),
+		]
+		const documents = [
+			...sources.flatMap((source) => [
+				parseDocument(source),
+				createHTML(source).sanitize().document,
+			]),
+			...buildHTMLSpineCorpus(true),
+		]
+		const html = documents.filter(
+			(document) =>
+				renderHTML(document) !==
+				reduceNodes<number, string>(
+					document,
+					-1,
+					(current, depth) =>
+						depth < MAX_DEPTH &&
+						(current.category === 'document' ||
+							(current.category === 'element' &&
+								!RAW_ELEMENTS.includes(current.name.toLowerCase())))
+							? current.category === 'document'
+								? 0
+								: depth + 1
+							: undefined,
+					(current, _depth, parts) => renderBaselineHTMLPart(current, parts ?? []),
+				),
+		)
+		expect(html.map((document) => renderHTML(document))).toEqual(
+			Array.from(
+				{ length: 2 },
+				() => '<p style="color:red" xlink:href="#x" xmlns:xlink="urn:x" title="safe">text</p>',
+			),
+		)
+		const text = documents.filter(
+			(document) => renderText(document) !== renderBaselineText(document),
+		)
+		expect(text).toEqual([buildSharedHTMLDocument()])
 	})
 
 	it('separates adjacent table cells with tabs', () => {
