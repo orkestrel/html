@@ -23,7 +23,6 @@ import type {
 import { attempt, isFiniteNumber, isFunction, isInteger } from '@orkestrel/contract'
 import {
 	BLOCK_ELEMENTS,
-	HTML_WHITESPACE,
 	LITERAL_ELEMENTS,
 	MAX_DEPTH,
 	NAMED_ENTITIES,
@@ -38,43 +37,66 @@ import { isHTMLCodePoint } from './validators.js'
 
 /**
  * Normalizes an HTML input - CRLF and a lone carriage return to one newline, `U+0000` to
- * `U+FFFD` - and maps each normalized boundary to its original UTF-16 offset.
+ * `U+FFFD` - and records the normalized index of each newline a CRLF became.
+ *
+ * @remarks
+ * An input with no carriage return and no `U+0000` comes back as the same string with no
+ * shifts. Otherwise one replacement pass builds the normalized source.
  *
  * @param html - The original HTML input
- * @returns The normalized source and its boundary-to-original offset map
+ * @returns The normalized source and its ascending CRLF shifts
+ *
+ * @example
+ * ```ts
+ * import { normalizeSource } from '@orkestrel/html'
+ *
+ * normalizeSource('a\r\nb\rc') // ['a\nb\nc', [1]]
+ * normalizeSource('plain') // ['plain', []]
+ * ```
  */
 export function normalizeSource(html: string): HTMLSource {
-	const segments = [...html.matchAll(/\r\n|[\s\S]/g)].map((match) => {
-		const newline = match[0] === '\r\n' || match[0] === '\r'
-		return {
-			value: newline ? '\n' : match[0] === '\0' ? '\uFFFD' : match[0],
-			end: match.index + match[0].length,
-		}
-	})
-	return [
-		segments.map((segment) => segment.value).join(''),
-		[0, ...segments.map((segment) => segment.end)],
-	]
+	if (!html.includes('\r') && !html.includes('\0')) return [html, []]
+	const shifts: number[] = []
+	for (let index = html.indexOf('\r\n'); index >= 0; index = html.indexOf('\r\n', index + 2)) {
+		shifts.push(index - shifts.length)
+	}
+	return [html.replace(/\r\n?|\0/g, (match) => (match === '\0' ? '\uFFFD' : '\n')), shifts]
 }
 
 /**
- * Projects a normalized half-open region through an original-input boundary map.
+ * Projects a normalized half-open region back to the original input through the CRLF shifts.
  *
- * @param offsets - The boundary map returned by {@link normalizeSource}
+ * @remarks
+ * Each boundary moves forward by the count of shifts strictly below it, found by a binary
+ * search, so every normalized boundary has an original offset.
+ *
+ * @param shifts - The ascending CRLF shifts returned by {@link normalizeSource}
  * @param start - The inclusive normalized-source offset
  * @param end - The exclusive normalized-source offset
  * @returns The matching original-input region
+ *
+ * @example
+ * ```ts
+ * import { projectSpan } from '@orkestrel/html'
+ *
+ * projectSpan([1], 0, 3) // { start: 0, end: 4 } - 'a\nb' came from 'a\r\nb'
+ * projectSpan([], 2, 5) // { start: 2, end: 5 }
+ * ```
  */
-export function projectSpan(
-	offsets: readonly number[],
-	start: number,
-	end: number,
-): HTMLSpan | undefined {
-	const originalStart = offsets[start]
-	const originalEnd = offsets[end]
-	return originalStart === undefined || originalEnd === undefined
-		? undefined
-		: { start: originalStart, end: originalEnd }
+export function projectSpan(shifts: readonly number[], start: number, end: number): HTMLSpan {
+	let startBelow = 0
+	let endBelow = 0
+	for (
+		let step = shifts.length === 0 ? 0 : 2 ** Math.floor(Math.log2(shifts.length));
+		step >= 1;
+		step = Math.floor(step / 2)
+	) {
+		const startShift = shifts[startBelow + step - 1]
+		if (startShift !== undefined && startShift < start) startBelow += step
+		const endShift = shifts[endBelow + step - 1]
+		if (endShift !== undefined && endShift < end) endBelow += step
+	}
+	return { start: start + startBelow, end: end + endBelow }
 }
 
 /**
@@ -147,11 +169,21 @@ export function projectDepth(overflow: boolean, position: number, height: number
  * The strict and the recovering scanners share this one fold, so a later syntax error can
  * never change how a name was normalized.
  *
+ * A value with no `A` through `Z` comes back as the same string, and otherwise only its
+ * uppercase ASCII runs are rewritten.
+ *
  * @param value - The source value
  * @returns The value with `A` through `Z` lowercased
+ *
+ * @example
+ * ```ts
+ * import { lowercaseASCII } from '@orkestrel/html'
+ *
+ * lowercaseASCII('DIV-Ä') // 'div-Ä'
+ * ```
  */
 export function lowercaseASCII(value: string): string {
-	return value.replace(/[A-Z]/g, (character) => character.toLowerCase())
+	return /[A-Z]/.test(value) ? value.replace(/[A-Z]+/g, (run) => run.toLowerCase()) : value
 }
 
 /**
@@ -213,56 +245,46 @@ export function isEmptyElement(element: ElementNode): boolean {
  *
  * @remarks
  * A numeric reference naming an invalid scalar decodes to `U+FFFD`. An unknown named
- * reference stays literal, exactly as the source wrote it.
+ * reference stays literal, exactly as the source wrote it. A value with no `&` comes back as
+ * the same string, and otherwise one replacement pass rewrites each reference.
  *
  * @param value - The source text or attribute value
  * @returns The decoded value, retaining unknown named references literally
+ *
+ * @example
+ * ```ts
+ * import { decodeEntities } from '@orkestrel/html'
+ *
+ * decodeEntities('a &amp; b &#x41; &unknown;') // 'a & b A &unknown;'
+ * ```
  */
 export function decodeEntities(value: string): string {
-	const parts: string[] = []
-	Iterator.from(value.matchAll(/[\s\S]/g)).reduce((next, match) => {
-		const index = match.index
-		if (index < next) return next
-		if (value[index] !== '&') {
-			parts.push(value[index] ?? '')
-			return index + 1
-		}
-		if (value[index + 1] === '#') {
-			const hexadecimal = value[index + 2] === 'x' || value[index + 2] === 'X'
-			const radix = hexadecimal ? 16 : 10
-			const digits = index + (hexadecimal ? 3 : 2)
-			const end = scanHTMLIndex(digits, value.length, (position) =>
-				(radix === 16 ? /[0-9A-Fa-f]/ : /[0-9]/).test(value[position] ?? ''),
-			)
-			if (end > digits && value[end] === ';') {
-				const scalar = Number.parseInt(value.slice(digits, end), radix)
-				parts.push(
-					isFiniteNumber(scalar) &&
-						scalar > 0 &&
-						scalar <= 0x10ffff &&
-						!(scalar >= 0xd800 && scalar <= 0xdfff)
-						? String.fromCodePoint(scalar)
-						: '\uFFFD',
-				)
-				return end + 1
+	if (!value.includes('&')) return value
+	return value.replace(
+		/&#[xX]([0-9A-Fa-f]*);?|&#([0-9]*);?|&([A-Za-z0-9]*);?/g,
+		(
+			reference: string,
+			hexadecimal: string | undefined,
+			decimal: string | undefined,
+			name: string | undefined,
+		) => {
+			const digits = hexadecimal ?? decimal
+			const closed = reference.endsWith(';')
+			if (digits === undefined) {
+				const key = name ?? ''
+				if (!closed || key.length === 0) return reference
+				return (Object.hasOwn(NAMED_ENTITIES, key) ? NAMED_ENTITIES[key] : undefined) ?? reference
 			}
-			parts.push(value.slice(index, end))
-			return end
-		}
-		const name = index + 1
-		const end = scanHTMLIndex(name, value.length, (position) =>
-			/[A-Za-z0-9]/.test(value[position] ?? ''),
-		)
-		if (end > name && value[end] === ';') {
-			const key = value.slice(name, end)
-			const entity = Object.hasOwn(NAMED_ENTITIES, key) ? NAMED_ENTITIES[key] : undefined
-			parts.push(entity ?? value.slice(index, end + 1))
-			return end + 1
-		}
-		parts.push('&')
-		return index + 1
-	}, 0)
-	return parts.join('')
+			if (!closed || digits.length === 0) return reference
+			const scalar = Number.parseInt(digits, hexadecimal === undefined ? 10 : 16)
+			return isFiniteNumber(scalar) &&
+				scalar > 0 &&
+				scalar <= 0x10ffff &&
+				!(scalar >= 0xd800 && scalar <= 0xdfff)
+				? String.fromCodePoint(scalar)
+				: '\uFFFD'
+		},
+	)
 }
 
 /**
@@ -274,51 +296,72 @@ export function decodeEntities(value: string): string {
  *
  * @param source - The part of a start tag after its name and before `>`
  * @returns Parsed attributes with ASCII-lowercased names and decoded values
+ *
+ * @example
+ * ```ts
+ * import { scanAttributes } from '@orkestrel/html'
+ *
+ * scanAttributes(' HREF="/a" hidden href=b') // [{ name: 'href', value: '/a' }, { name: 'hidden' }]
+ * ```
  */
 export function scanAttributes(source: string): readonly HTMLAttribute[] {
 	const attributes: HTMLAttribute[] = []
-	const names = new Map<string, number>()
-	Iterator.from(source.matchAll(/[\s\S]/g)).reduce((next, match) => {
-		if (match.index < next) return next
-		const start = scanHTMLIndex(next, source.length, (index) =>
-			HTML_WHITESPACE.includes(source[index] ?? ''),
-		)
-		if (start >= source.length || source[start] === '/') return source.length
-		const end = scanHTMLIndex(start, source.length, (index) => {
-			const character = source[index] ?? ''
-			return (
-				!HTML_WHITESPACE.includes(character) && !['=', '/', '"', "'", '<', '>'].includes(character)
+	const names = new Set<string>()
+	let next = 0
+	for (let index = 0; index < source.length; index = next) {
+		const start = scanHTMLIndex(index, source.length, (position) => {
+			const code = source.charCodeAt(position)
+			return code === 32 || (code >= 9 && code <= 13 && code !== 11)
+		})
+		if (start >= source.length || source.charCodeAt(start) === 47) break
+		const end = scanHTMLIndex(start, source.length, (position) => {
+			const code = source.charCodeAt(position)
+			return !(
+				code === 32 ||
+				(code >= 9 && code <= 13 && code !== 11) ||
+				code === 34 ||
+				code === 39 ||
+				code === 47 ||
+				(code >= 60 && code <= 62)
 			)
 		})
-		if (end === start) return start + 1
+		if (end === start) {
+			next = start + 1
+			continue
+		}
 		const name = lowercaseASCII(source.slice(start, end))
-		const boundary = scanHTMLIndex(end, source.length, (index) =>
-			HTML_WHITESPACE.includes(source[index] ?? ''),
-		)
-		const assigned = source[boundary] === '='
+		const boundary = scanHTMLIndex(end, source.length, (position) => {
+			const code = source.charCodeAt(position)
+			return code === 32 || (code >= 9 && code <= 13 && code !== 11)
+		})
+		const assigned = source.charCodeAt(boundary) === 61
 		const valueStart = assigned
-			? scanHTMLIndex(boundary + 1, source.length, (index) =>
-					HTML_WHITESPACE.includes(source[index] ?? ''),
-				)
+			? scanHTMLIndex(boundary + 1, source.length, (position) => {
+					const code = source.charCodeAt(position)
+					return code === 32 || (code >= 9 && code <= 13 && code !== 11)
+				})
 			: boundary
-		const quote = source[valueStart]
-		const quoted = assigned && (quote === '"' || quote === "'")
+		const quote = source.charCodeAt(valueStart)
+		const quoted = assigned && (quote === 34 || quote === 39)
 		const content = valueStart + (quoted ? 1 : 0)
-		const finish = assigned
-			? scanHTMLIndex(content, source.length, (index) =>
-					quoted ? source[index] !== quote : !HTML_WHITESPACE.includes(source[index] ?? ''),
-				)
-			: boundary
+		const finish = !assigned
+			? boundary
+			: quoted
+				? scanHTMLIndex(content, source.length, (position) => source.charCodeAt(position) !== quote)
+				: scanHTMLIndex(content, source.length, (position) => {
+						const code = source.charCodeAt(position)
+						return !(code === 32 || (code >= 9 && code <= 13 && code !== 11))
+					})
 		const value =
 			assigned && (quoted ? finish < source.length : finish > content)
 				? decodeEntities(source.slice(content, finish))
 				: undefined
 		if (!names.has(name)) {
-			names.set(name, start)
+			names.add(name)
 			attributes.push(value === undefined ? { name } : { name, value })
 		}
-		return finish + (quoted && finish < source.length ? 1 : 0)
-	}, 0)
+		next = finish + (quoted && finish < source.length ? 1 : 0)
+	}
 	return attributes
 }
 
@@ -333,55 +376,65 @@ export function scanAttributes(source: string): readonly HTMLAttribute[] {
  * @param html - The exact HTML source
  * @param offset - The UTF-16 offset of the opening `<`
  * @returns The start tag and exact next offset, or `undefined` for malformed or incomplete source
+ *
+ * @example
+ * ```ts
+ * import { parseStartTag } from '@orkestrel/html'
+ *
+ * parseStartTag('<A href="/x">', 0) // { name: 'a', attributes: [{ name: 'href', value: '/x' }], slashed: false, next: 13 }
+ * parseStartTag('<a b b>', 0) // undefined - a duplicate attribute is refused
+ * ```
  */
 export function parseStartTag(html: string, offset: number): HTMLStartTag | undefined {
-	if (!isInteger(offset) || offset < 0 || html[offset] !== '<') return undefined
+	if (!isInteger(offset) || offset < 0 || html.charCodeAt(offset) !== 60) return undefined
 	const nameStart = offset + 1
-	if (!/[A-Za-z]/.test(html[nameStart] ?? '')) return undefined
-	const nameEnd = scanHTMLIndex(nameStart, html.length, (index) =>
-		/[A-Za-z0-9:-]/.test(html[index] ?? ''),
-	)
+	const initial = html.charCodeAt(nameStart) | 32
+	if (!(initial >= 97 && initial <= 122)) return undefined
+	const nameEnd = scanHTMLIndex(nameStart, html.length, (position) => {
+		const code = html.charCodeAt(position)
+		const folded = code | 32
+		return (folded >= 97 && folded <= 122) || (code >= 48 && code <= 58) || code === 45
+	})
 	const name = lowercaseASCII(html.slice(nameStart, nameEnd))
-	const steps: Array<{
-		readonly next: number
-		readonly separated: boolean
-		readonly attribute: HTMLAttribute
-	}> = []
-	const names = new Map<string, number>()
-	for (;;) {
-		const state = steps.at(-1) ?? { next: nameEnd, separated: false }
-		const boundary = html[state.next]
-		if (
-			boundary !== '>' &&
-			boundary !== '/' &&
-			!state.separated &&
-			(boundary === undefined || !HTML_WHITESPACE.includes(boundary))
-		) {
-			return undefined
-		}
-		const index =
-			boundary !== '>' && boundary !== '/' && !state.separated
-				? scanHTMLIndex(state.next, html.length, (position) =>
-						HTML_WHITESPACE.includes(html[position] ?? ''),
-					)
-				: state.next
-		const following = html[index]
-		if (following === '>' || following === '/') {
-			if (following === '/' && html[index + 1] !== '>') return undefined
+	const attributes: HTMLAttribute[] = []
+	const names = new Set<string>()
+	let next = nameEnd
+	let separated = false
+	for (let state = nameEnd; ; state = next) {
+		const boundary = html.charCodeAt(state)
+		const joined =
+			boundary !== 62 &&
+			boundary !== 47 &&
+			!separated &&
+			!(boundary === 32 || (boundary >= 9 && boundary <= 13 && boundary !== 11))
+		if (joined) return undefined
+		const index: number =
+			boundary !== 62 && boundary !== 47 && !separated
+				? scanHTMLIndex(state, html.length, (position) => {
+						const code = html.charCodeAt(position)
+						return code === 32 || (code >= 9 && code <= 13 && code !== 11)
+					})
+				: state
+		const following = html.charCodeAt(index)
+		if (following === 62 || following === 47) {
+			if (following === 47 && html.charCodeAt(index + 1) !== 62) return undefined
 			return {
 				name,
-				attributes: steps.map((step) => step.attribute),
-				slashed: following === '/',
-				next: index + (following === '/' ? 2 : 1),
+				attributes,
+				slashed: following === 47,
+				next: index + (following === 47 ? 2 : 1),
 			}
 		}
-		if (following === undefined) return undefined
+		if (!(index < html.length)) return undefined
 		const end = scanHTMLIndex(index, html.length, (position) => {
-			const character = html[position]
+			const code = html.charCodeAt(position)
 			if (
-				character === undefined ||
-				HTML_WHITESPACE.includes(character) ||
-				['=', '/', '>', '"', "'", '<'].includes(character)
+				code === 32 ||
+				(code >= 9 && code <= 13 && code !== 11) ||
+				code === 34 ||
+				code === 39 ||
+				code === 47 ||
+				(code >= 60 && code <= 62)
 			) {
 				return false
 			}
@@ -390,41 +443,39 @@ export function parseStartTag(html: string, offset: number): HTMLStartTag | unde
 				(position > index && (html.codePointAt(position - 1) ?? 0) > 0xffff)
 			)
 		})
-		const delimiter = html[end]
+		const delimiter = html.charCodeAt(end)
 		if (
 			end === index ||
-			(delimiter !== undefined &&
-				!HTML_WHITESPACE.includes(delimiter) &&
-				delimiter !== '=' &&
-				delimiter !== '/' &&
-				delimiter !== '>')
+			(end < html.length &&
+				!(delimiter === 32 || (delimiter >= 9 && delimiter <= 13 && delimiter !== 11)) &&
+				delimiter !== 61 &&
+				delimiter !== 47 &&
+				delimiter !== 62)
 		) {
 			return undefined
 		}
 		const attributeName = lowercaseASCII(html.slice(index, end))
 		if (names.has(attributeName)) return undefined
-		names.set(attributeName, index)
-		const valueStart = scanHTMLIndex(end, html.length, (position) =>
-			HTML_WHITESPACE.includes(html[position] ?? ''),
-		)
-		if (html[valueStart] !== '=') {
-			steps.push({
-				next: valueStart,
-				separated: valueStart > end,
-				attribute: { name: attributeName },
-			})
+		names.add(attributeName)
+		const valueStart = scanHTMLIndex(end, html.length, (position) => {
+			const code = html.charCodeAt(position)
+			return code === 32 || (code >= 9 && code <= 13 && code !== 11)
+		})
+		if (html.charCodeAt(valueStart) !== 61) {
+			attributes.push({ name: attributeName })
+			next = valueStart
+			separated = valueStart > end
 			continue
 		}
-		const content = scanHTMLIndex(valueStart + 1, html.length, (position) =>
-			HTML_WHITESPACE.includes(html[position] ?? ''),
-		)
+		const content = scanHTMLIndex(valueStart + 1, html.length, (position) => {
+			const code = html.charCodeAt(position)
+			return code === 32 || (code >= 9 && code <= 13 && code !== 11)
+		})
 		const scanned = scanHTMLAttributeValue(html, content)
 		if (scanned === undefined) return undefined
-		steps.push({
-			next: scanned[1],
-			separated: false,
-			attribute: { name: attributeName, value: scanned[0] },
-		})
+		attributes.push({ name: attributeName, value: scanned[0] })
+		next = scanned[1]
+		separated = false
 	}
 }
 
@@ -438,10 +489,19 @@ export function parseStartTag(html: string, offset: number): HTMLStartTag | unde
  * @param html - The normalized HTML source
  * @param offset - The offset of the opening `<`
  * @returns The tag and next offset, or `undefined` for an invalid or incomplete tag
+ *
+ * @example
+ * ```ts
+ * import { scanTag } from '@orkestrel/html'
+ *
+ * scanTag('<a title="x>y">', 0) // { name: 'a', attributes: [{ name: 'title', value: 'x>y' }], final: false, next: 15 }
+ * scanTag('</B >', 0) // { name: 'b', attributes: [], final: true, next: 5 }
+ * scanTag('<a title="x', 0) // undefined - no `>` follows
+ * ```
  */
 export function scanTag(html: string, offset: number): HTMLTag | undefined {
-	if (html[offset] !== '<') return undefined
-	const final = html[offset + 1] === '/'
+	if (html.charCodeAt(offset) !== 60) return undefined
+	const final = html.charCodeAt(offset + 1) === 47
 	if (!final) {
 		const parsed = parseStartTag(html, offset)
 		if (parsed !== undefined) {
@@ -449,53 +509,51 @@ export function scanTag(html: string, offset: number): HTMLTag | undefined {
 		}
 	}
 	const start = offset + (final ? 2 : 1)
-	if (!/[A-Za-z]/.test(html[start] ?? '')) return undefined
-	const attributesStart = scanHTMLIndex(start, html.length, (index) =>
-		/[A-Za-z0-9:-]/.test(html[index] ?? ''),
-	)
+	const initial = html.charCodeAt(start) | 32
+	if (!(initial >= 97 && initial <= 122)) return undefined
+	const attributesStart = scanHTMLIndex(start, html.length, (position) => {
+		const code = html.charCodeAt(position)
+		const folded = code | 32
+		return (folded >= 97 && folded <= 122) || (code >= 48 && code <= 58) || code === 45
+	})
 	const name = lowercaseASCII(html.slice(start, attributesStart))
-	const parts: Array<{ readonly next: number; readonly value: string }> = []
-	for (;;) {
-		const index = parts.at(-1)?.next ?? attributesStart
-		if (!(index < html.length)) return undefined
-		const character = html[index]
-		if (character === '>') {
-			const source = parts.map((part) => part.value).join('')
-			const trailing = scanHTMLIndex(0, source.length, (position) =>
-				HTML_WHITESPACE.includes(source[source.length - position - 1] ?? ''),
-			)
+	let quote = 0
+	let quoteStart = attributesStart
+	for (let index = attributesStart; index < html.length; index += 1) {
+		const code = html.charCodeAt(index)
+		if (quote === 0 && code === 62) {
+			if (final) return { name, attributes: [], final, next: index + 1 }
+			const source = html.slice(attributesStart, index)
+			const trailing = scanHTMLIndex(0, source.length, (position) => {
+				const character = source.charCodeAt(source.length - position - 1)
+				return character === 32 || (character >= 9 && character <= 13 && character !== 11)
+			})
 			const trimmed = source.slice(0, source.length - trailing)
+			const before = trimmed.charCodeAt(trimmed.length - 2)
 			const attributes =
 				trimmed.endsWith('/') &&
-				(trimmed.length === 1 || HTML_WHITESPACE.includes(trimmed[trimmed.length - 2] ?? ''))
+				(trimmed.length === 1 || before === 32 || (before >= 9 && before <= 13 && before !== 11))
 					? trimmed.slice(0, -1)
 					: source
-			return { name, attributes: final ? [] : scanAttributes(attributes), final, next: index + 1 }
+			return { name, attributes: scanAttributes(attributes), final, next: index + 1 }
 		}
-		if (character !== '"' && character !== "'") {
-			parts.push({ next: index + 1, value: html[index] ?? '' })
-			continue
+		if (quote === 0 && (code === 34 || code === 39)) {
+			quote = code
+			quoteStart = index
+		} else if (code === quote) {
+			quote = 0
+		} else if (quote !== 0 && code === 60) {
+			break
 		}
-		const end = scanHTMLIndex(index + 1, html.length, (position) => {
-			return html[position] !== character && html[position] !== '<'
-		})
-		if (html[end] === character) {
-			parts.push({ next: end + 1, value: html.slice(index, end + 1) })
-			continue
-		}
-		const first = html.indexOf('>', index + 1)
-		const recovery =
-			first >= 0 && first < end
-				? first
-				: scanHTMLIndex(end, html.length, (position) => html[position] !== '>')
-		if (html[recovery] !== '>') return undefined
-		const source = [...parts.map((part) => part.value), html.slice(index, recovery)].join('')
-		return {
-			name,
-			attributes: final ? [] : scanAttributes(source),
-			final,
-			next: recovery + 1,
-		}
+	}
+	if (quote === 0) return undefined
+	const recovery = html.indexOf('>', quoteStart + 1)
+	if (recovery < 0) return undefined
+	return {
+		name,
+		attributes: final ? [] : scanAttributes(html.slice(attributesStart, recovery)),
+		final,
+		next: recovery + 1,
 	}
 }
 
@@ -544,72 +602,84 @@ export function scanComment(html: string, offset: number): HTMLScan<CommentNode>
 /**
  * Scans an HTML doctype with optional public and system identifiers.
  *
+ * @remarks
+ * The doctype ends at its first `>`, quoted or not, as browser tokenization ends it, so a
+ * `>` inside an identifier cuts the identifier and the characters read before the `>` stay
+ * in it. An unterminated doctype produces no value.
+ *
  * @param html - The normalized HTML source
  * @param offset - The offset of the opening `<`
  * @returns The doctype node and next offset, or `undefined` for a non-doctype or incomplete input
+ *
+ * @example
+ * ```ts
+ * import { scanDoctype } from '@orkestrel/html'
+ *
+ * scanDoctype('<!DOCTYPE html>', 0) // { node: { category: 'doctype', name: 'html' }, next: 15 }
+ * scanDoctype('<!doctype html PUBLIC "a>b">', 0) // { node: { category: 'doctype', name: 'html', public: 'a' }, next: 25 }
+ * ```
  */
 export function scanDoctype(html: string, offset: number): HTMLScan<DoctypeNode> | undefined {
 	if (!isInteger(offset) || lowercaseASCII(html.slice(offset, offset + 9)) !== '<!doctype') {
 		return undefined
 	}
-	const boundary = html[offset + 9]
-	if (boundary !== undefined && boundary !== '>' && !HTML_WHITESPACE.includes(boundary)) {
+	const boundary = html.charCodeAt(offset + 9)
+	if (
+		offset + 9 < html.length &&
+		boundary !== 62 &&
+		!(boundary === 32 || (boundary >= 9 && boundary <= 13 && boundary !== 11))
+	) {
 		return undefined
 	}
-	const steps: Array<{ readonly value: string; readonly quote: string | undefined }> = []
-	const close = Iterator.from(html.slice(offset + 9).matchAll(/[\s\S]/g)).find((match) => {
-		const quote = steps.at(-1)?.quote
-		const character = match[0]
-		if (quote === undefined && character === '>') return true
-		const opener = character === '"' || character === "'" ? character : undefined
-		const following = quote === undefined ? opener : character === quote ? undefined : quote
-		steps.push({ value: character, quote: following })
-		return false
+	const end = html.indexOf('>', offset + 9)
+	if (end < 0) return undefined
+	const body = html.slice(offset + 9, end)
+	const nameStart = scanHTMLIndex(0, body.length, (index) => {
+		const code = body.charCodeAt(index)
+		return code === 32 || (code >= 9 && code <= 13 && code !== 11)
 	})
-	if (close === undefined) return undefined
-	const end = offset + 9 + close.index
-	const body = steps.map((step) => step.value).join('')
-	const nameStart = scanHTMLIndex(0, body.length, (index) =>
-		HTML_WHITESPACE.includes(body[index] ?? ''),
-	)
 	const nameEnd = scanHTMLIndex(nameStart, body.length, (index) => {
-		return !HTML_WHITESPACE.includes(body[index] ?? '')
+		const code = body.charCodeAt(index)
+		return !(code === 32 || (code >= 9 && code <= 13 && code !== 11))
 	})
 	const name = lowercaseASCII(body.slice(nameStart, nameEnd))
 	if (name.length === 0) return undefined
-	const keywordStart = scanHTMLIndex(nameEnd, body.length, (index) =>
-		HTML_WHITESPACE.includes(body[index] ?? ''),
-	)
-	const keywordEnd = scanHTMLIndex(keywordStart, body.length, (index) =>
-		/[A-Za-z]/.test(body[index] ?? ''),
-	)
+	const keywordStart = scanHTMLIndex(nameEnd, body.length, (index) => {
+		const code = body.charCodeAt(index)
+		return code === 32 || (code >= 9 && code <= 13 && code !== 11)
+	})
+	const keywordEnd = scanHTMLIndex(keywordStart, body.length, (index) => {
+		const folded = body.charCodeAt(index) | 32
+		return folded >= 97 && folded <= 122
+	})
 	const keyword = lowercaseASCII(body.slice(keywordStart, keywordEnd))
-	const start = scanHTMLIndex(keywordEnd, body.length, (index) =>
-		HTML_WHITESPACE.includes(body[index] ?? ''),
-	)
-	const quote = body[start]
-	const quoted = quote === '"' || quote === "'"
+	const start = scanHTMLIndex(keywordEnd, body.length, (index) => {
+		const code = body.charCodeAt(index)
+		return code === 32 || (code >= 9 && code <= 13 && code !== 11)
+	})
+	const quote = body.charCodeAt(start)
+	const quoted = quote === 34 || quote === 39
 	const identifierEnd = quoted
-		? scanHTMLIndex(start + 1, body.length, (index) => body[index] !== quote)
+		? scanHTMLIndex(start + 1, body.length, (index) => body.charCodeAt(index) !== quote)
 		: start
-	const identifier =
-		quoted && identifierEnd < body.length ? body.slice(start + 1, identifierEnd) : undefined
+	const identifier = quoted ? body.slice(start + 1, identifierEnd) : undefined
 	const publicIdentifier = keyword === 'public' ? identifier : undefined
 	const systemStart =
 		publicIdentifier === undefined
 			? start
-			: scanHTMLIndex(identifierEnd + 1, body.length, (index) =>
-					HTML_WHITESPACE.includes(body[index] ?? ''),
-				)
-	const systemQuote = body[systemStart]
-	const systemQuoted = systemQuote === '"' || systemQuote === "'"
+			: scanHTMLIndex(identifierEnd + 1, body.length, (index) => {
+					const code = body.charCodeAt(index)
+					return code === 32 || (code >= 9 && code <= 13 && code !== 11)
+				})
+	const systemQuote = body.charCodeAt(systemStart)
+	const systemQuoted = systemQuote === 34 || systemQuote === 39
 	const systemEnd = systemQuoted
-		? scanHTMLIndex(systemStart + 1, body.length, (index) => body[index] !== systemQuote)
+		? scanHTMLIndex(systemStart + 1, body.length, (index) => body.charCodeAt(index) !== systemQuote)
 		: systemStart
 	const systemIdentifier =
 		keyword === 'system'
 			? identifier
-			: publicIdentifier !== undefined && systemQuoted && systemEnd < body.length
+			: publicIdentifier !== undefined && systemQuoted
 				? body.slice(systemStart + 1, systemEnd)
 				: undefined
 	const node: DoctypeNode = {
@@ -622,7 +692,57 @@ export function scanDoctype(html: string, offset: number): HTMLScan<DoctypeNode>
 }
 
 /**
+ * Finds the first close tag for a raw or literal element at or after an offset - `</`, the
+ * name under ASCII case folding, then tab, line feed, form feed, carriage return, space, `/`,
+ * or `>`.
+ *
+ * @remarks
+ * This is the sequence a browser's raw-text state ends a body at, so the parser stops there
+ * and the renderer refuses a body that holds one. `U+00A0` and every other non-ASCII
+ * character after the name leave the body open, and so does a name that only matches under
+ * Unicode case mapping.
+ *
+ * @param value - The text to search
+ * @param name - The element name
+ * @param offset - The first index a match can start at
+ * @returns The index of the close tag's `<`, or `undefined` when none follows
+ *
+ * @example
+ * ```ts
+ * import { findRawClose } from '@orkestrel/html'
+ *
+ * findRawClose('a</SCRIPT/b>', 'script', 0) // 1
+ * findRawClose('a</scripts>', 'script', 0) // undefined
+ * ```
+ */
+export function findRawClose(value: string, name: string, offset: number): number | undefined {
+	for (
+		let index = value.indexOf('</', offset);
+		index >= 0;
+		index = value.indexOf('</', index + 1)
+	) {
+		for (let position = 0; ; position += 1) {
+			const code = value.charCodeAt(index + 2 + position)
+			if (position === name.length) {
+				if (code === 32 || code === 47 || code === 62 || (code >= 9 && code <= 13 && code !== 11)) {
+					return index
+				}
+				break
+			}
+			const expected = name.charCodeAt(position)
+			const folded = code >= 65 && code <= 90 ? code + 32 : code
+			if (folded !== (expected >= 65 && expected <= 90 ? expected + 32 : expected)) break
+		}
+	}
+	return undefined
+}
+
+/**
  * Scans text through the case-insensitive matching close tag of a raw or literal element.
+ *
+ * @remarks
+ * The body ends at {@link findRawClose}'s match. When no `>` follows that match, the close
+ * tag runs to the end of input and the body still ends at the match.
  *
  * @param html - The normalized HTML source
  * @param offset - The first content offset after the start tag
@@ -630,6 +750,13 @@ export function scanDoctype(html: string, offset: number): HTMLScan<DoctypeNode>
  * @param entities - If `true`, decodes character references in the scanned text; if `false`,
  * keeps the text verbatim. Default: `false`
  * @returns The text child, its source region, next offset, and whether a complete close was found
+ *
+ * @example
+ * ```ts
+ * import { scanRawText } from '@orkestrel/html'
+ *
+ * scanRawText('a</script/b>c', 0, 'script') // { node: { category: 'text', value: 'a' }, span: { start: 0, end: 1 }, next: 12, closed: true }
+ * ```
  */
 export function scanRawText(
 	html: string,
@@ -637,37 +764,16 @@ export function scanRawText(
 	name: string,
 	entities = false,
 ): HTMLRawText {
-	const marker = `</${lowercaseASCII(name)}`
-	const attempts: Array<{ readonly next: number; readonly span: HTMLSpan | undefined }> = []
-	if (offset < html.length) {
-		const start = Math.max(0, Math.trunc(offset))
-		for (const match of html.slice(start).matchAll(/</g)) {
-			const candidate = start + match.index
-			const next = attempts.at(-1)?.next ?? start
-			if (candidate < next) continue
-			if (lowercaseASCII(html.slice(candidate, candidate + marker.length)) !== marker) {
-				attempts.push({ next: candidate + 1, span: undefined })
-				continue
-			}
-			const boundary = html[candidate + marker.length]
-			if (boundary !== '>' && (boundary === undefined || !HTML_WHITESPACE.includes(boundary))) {
-				attempts.push({ next: candidate + marker.length, span: undefined })
-				continue
-			}
-			const end = html.indexOf('>', candidate + marker.length)
-			if (end < 0) break
-			attempts.push({ next: end + 1, span: { start: offset, end: candidate } })
-			break
-		}
-	}
-	const found = attempts.find((entry) => entry.span !== undefined)
-	const span = found?.span ?? { start: offset, end: html.length }
-	const value = html.slice(offset, span.end)
+	const candidate =
+		offset < html.length ? findRawClose(html, name, Math.max(0, Math.trunc(offset))) : undefined
+	const close = candidate === undefined ? -1 : html.indexOf('>', candidate + 2 + name.length)
+	const end = candidate ?? html.length
+	const value = html.slice(offset, end)
 	return {
 		node: { category: 'text', value: entities ? decodeEntities(value) : value },
-		span,
-		next: found?.next ?? html.length,
-		closed: found !== undefined,
+		span: { start: offset, end },
+		next: close < 0 ? html.length : close + 1,
+		closed: close >= 0,
 	}
 }
 
@@ -1567,7 +1673,11 @@ export function pruneDocument(
 }
 
 /**
- * Finds the first refused index in a numeric span with logarithmically bounded recursion.
+ * Finds the first refused index in a numeric span with one counted pass.
+ *
+ * @remarks
+ * The predicate runs on `start`, `start + 1`, and onward in ascending order and stops at the
+ * first refusal, so every index it sees was accepted except possibly the last.
  *
  * @param start - The inclusive first index
  * @param end - The exclusive limit
@@ -1576,6 +1686,8 @@ export function pruneDocument(
  *
  * @example
  * ```ts
+ * import { scanHTMLIndex } from '@orkestrel/html'
+ *
  * scanHTMLIndex(0, 4, (index) => index < 2) // 2
  * ```
  */
@@ -1584,11 +1696,9 @@ export function scanHTMLIndex(
 	end: number,
 	accept: (index: number) => boolean,
 ): number {
-	if (!(start < end)) return start
-	if (end - start <= 1) return accept(start) ? start + 1 : start
-	const middle = start + Math.ceil((end - start) / 2)
-	const left = scanHTMLIndex(start, middle, accept)
-	return left < middle ? left : scanHTMLIndex(left, end, accept)
+	for (let index = start; ; index += 1) {
+		if (!(index < end) || !accept(index)) return index
+	}
 }
 
 /**
@@ -1600,6 +1710,8 @@ export function scanHTMLIndex(
  *
  * @example
  * ```ts
+ * import { scanHTMLAttributeValue } from '@orkestrel/html'
+ *
  * scanHTMLAttributeValue('"a&amp;b">', 0) // ['a&b', 9]
  * ```
  */
@@ -1607,41 +1719,35 @@ export function scanHTMLAttributeValue(
 	html: string,
 	start: number,
 ): HTMLAttributeValue | undefined {
-	const quote = html[start]
-	const quoted = quote === '"' || quote === "'"
+	const quote = html.charCodeAt(start)
+	const quoted = quote === 34 || quote === 39
 	const content = start + (quoted ? 1 : 0)
 	const end = scanHTMLIndex(content, html.length, (index) => {
-		const character = html[index]
-		if (character === undefined) return false
-		if (quoted ? character === quote : character === '>' || HTML_WHITESPACE.includes(character)) {
+		const code = html.charCodeAt(index)
+		if (
+			quoted
+				? code === quote
+				: code === 62 || code === 32 || (code >= 9 && code <= 13 && code !== 11)
+		) {
 			return false
 		}
-		if (!quoted && ['"', "'", '<', '=', '`'].includes(character)) return false
+		if (!quoted && (code === 34 || code === 39 || code === 60 || code === 61 || code === 96)) {
+			return false
+		}
 		return (
 			isHTMLCodePoint(html.codePointAt(index)) ||
 			(index > content && (html.codePointAt(index - 1) ?? 0) > 0xffff)
 		)
 	})
 	if (end >= html.length) return undefined
+	const delimiter = html.charCodeAt(quoted ? end + 1 : end)
+	const separated =
+		delimiter === 62 || delimiter === 32 || (delimiter >= 9 && delimiter <= 13 && delimiter !== 11)
 	if (quoted) {
-		if (html[end] !== quote) return undefined
-		const delimiter = html[end + 1]
-		if (
-			delimiter !== '>' &&
-			delimiter !== '/' &&
-			(delimiter === undefined || !HTML_WHITESPACE.includes(delimiter))
-		) {
-			return undefined
-		}
+		if (html.charCodeAt(end) !== quote || !(separated || delimiter === 47)) return undefined
 		return [decodeEntities(html.slice(content, end)), end + 1]
 	}
-	const delimiter = html[end]
-	if (
-		end === content ||
-		(delimiter !== '>' && (delimiter === undefined || !HTML_WHITESPACE.includes(delimiter)))
-	) {
-		return undefined
-	}
+	if (end === content || !separated) return undefined
 	return [decodeEntities(html.slice(content, end)), end]
 }
 

@@ -1,25 +1,49 @@
 import type {
+	DoctypeNode,
 	ElementNode,
+	HTMLAttribute,
+	HTMLAttributeValue,
 	HTMLDerivation,
 	HTMLDocument,
 	HTMLHandlerMap,
 	HTMLNode,
+	HTMLOpenPosition,
 	HTMLOrigin,
+	HTMLParseResult,
 	HTMLPruneHandler,
+	HTMLRawText,
 	HTMLRewriteHandler,
+	HTMLScan,
+	HTMLSpan,
+	HTMLStartTag,
+	HTMLTag,
+	TextNode,
 } from '@src/core'
-import { attempt } from '@orkestrel/contract'
+import type { MatrixCase } from '@orkestrel/test'
+import { attempt, isFiniteNumber, isInteger, seededRandom } from '@orkestrel/contract'
 import {
+	findOpenPosition,
+	HTML_WHITESPACE,
+	IMPLIED_BARRIERS,
+	IMPLIED_CLOSERS,
+	isHTMLCodePoint,
+	LITERAL_ELEMENTS,
 	MAX_DEPTH,
-	RAW_ELEMENTS,
+	NAMED_ENTITIES,
 	parseDocument,
+	parseProvenance,
+	PREFORMATTED_ELEMENTS,
+	projectDepth,
+	RAW_ELEMENTS,
 	renderHTML,
 	renderHTMLPart,
 	resolveDerivations,
 	SAFE_ELEMENTS,
 	SAFE_URL_SCHEMES,
+	scanComment,
 	UNSAFE_ELEMENTS,
 	URL_ATTRIBUTES,
+	VOID_ELEMENTS,
 	walkNodes,
 } from '@src/core'
 import WHATWG_ENTITIES from './src/core/fixtures/entities.json' with { type: 'json' }
@@ -1669,4 +1693,1079 @@ export function countReachableHTMLNodes(document: HTMLDocument): number {
 		if (node.category === 'element') pending.push(...node.children)
 	}
 	return visited.size
+}
+
+// ── normalizeSource oracle (bec4eac) ─────────────────────────────────────────
+
+/** Reproduces the bec4eac `normalizeSource`, which returns a dense boundary-to-offset map. */
+export function normalizeSourceOracle(html: string): readonly [string, readonly number[]] {
+	const segments = [...html.matchAll(/\r\n|[\s\S]/g)].map((match) => {
+		const newline = match[0] === '\r\n' || match[0] === '\r'
+		return {
+			value: newline ? '\n' : match[0] === '\0' ? String.fromCodePoint(0xfffd) : match[0],
+			end: match.index + match[0].length,
+		}
+	})
+	return [
+		segments.map((segment) => segment.value).join(''),
+		[0, ...segments.map((segment) => segment.end)],
+	]
+}
+
+// ── projectSpan oracle (bec4eac) ─────────────────────────────────────────────
+
+/** Reproduces the bec4eac `projectSpan` over a dense boundary map. */
+export function projectSpanOracle(
+	offsets: readonly number[],
+	start: number,
+	end: number,
+): HTMLSpan | undefined {
+	const originalStart = offsets[start]
+	const originalEnd = offsets[end]
+	return originalStart === undefined || originalEnd === undefined
+		? undefined
+		: { start: originalStart, end: originalEnd }
+}
+
+// ── lowercaseASCII oracle (bec4eac) ──────────────────────────────────────────
+
+/** Reproduces the bec4eac `lowercaseASCII`, one callback per uppercase character. */
+export function lowercaseASCIIOracle(value: string): string {
+	return value.replace(/[A-Z]/g, (character) => character.toLowerCase())
+}
+
+// ── scanHTMLIndex oracle (bec4eac) ───────────────────────────────────────────
+
+/** Reproduces the bec4eac `scanHTMLIndex` bisection. */
+export function scanHTMLIndexOracle(
+	start: number,
+	end: number,
+	accept: (index: number) => boolean,
+): number {
+	if (!(start < end)) return start
+	if (end - start <= 1) return accept(start) ? start + 1 : start
+	const middle = start + Math.ceil((end - start) / 2)
+	const left = scanHTMLIndexOracle(start, middle, accept)
+	return left < middle ? left : scanHTMLIndexOracle(left, end, accept)
+}
+
+// ── decodeEntities oracle (bec4eac) ──────────────────────────────────────────
+
+/** Reproduces the bec4eac `decodeEntities`, one reduce step per character. */
+export function decodeEntitiesOracle(value: string): string {
+	const parts: string[] = []
+	Iterator.from(value.matchAll(/[\s\S]/g)).reduce((next, match) => {
+		const index = match.index
+		if (index < next) return next
+		if (value[index] !== '&') {
+			parts.push(value[index] ?? '')
+			return index + 1
+		}
+		if (value[index + 1] === '#') {
+			const hexadecimal = value[index + 2] === 'x' || value[index + 2] === 'X'
+			const radix = hexadecimal ? 16 : 10
+			const digits = index + (hexadecimal ? 3 : 2)
+			const end = scanHTMLIndexOracle(digits, value.length, (position) =>
+				(radix === 16 ? /[0-9A-Fa-f]/ : /[0-9]/).test(value[position] ?? ''),
+			)
+			if (end > digits && value[end] === ';') {
+				const scalar = Number.parseInt(value.slice(digits, end), radix)
+				parts.push(
+					isFiniteNumber(scalar) &&
+						scalar > 0 &&
+						scalar <= 0x10ffff &&
+						!(scalar >= 0xd800 && scalar <= 0xdfff)
+						? String.fromCodePoint(scalar)
+						: String.fromCodePoint(0xfffd),
+				)
+				return end + 1
+			}
+			parts.push(value.slice(index, end))
+			return end
+		}
+		const name = index + 1
+		const end = scanHTMLIndexOracle(name, value.length, (position) =>
+			/[A-Za-z0-9]/.test(value[position] ?? ''),
+		)
+		if (end > name && value[end] === ';') {
+			const key = value.slice(name, end)
+			const entity = Object.hasOwn(NAMED_ENTITIES, key) ? NAMED_ENTITIES[key] : undefined
+			parts.push(entity ?? value.slice(index, end + 1))
+			return end + 1
+		}
+		parts.push('&')
+		return index + 1
+	}, 0)
+	return parts.join('')
+}
+
+// ── scanAttributes oracle (bec4eac) ──────────────────────────────────────────
+
+/** Reproduces the bec4eac `scanAttributes`, one reduce step per character. */
+export function scanAttributesOracle(source: string): readonly HTMLAttribute[] {
+	const attributes: HTMLAttribute[] = []
+	const names = new Map<string, number>()
+	Iterator.from(source.matchAll(/[\s\S]/g)).reduce((next, match) => {
+		if (match.index < next) return next
+		const start = scanHTMLIndexOracle(next, source.length, (index) =>
+			HTML_WHITESPACE.includes(source[index] ?? ''),
+		)
+		if (start >= source.length || source[start] === '/') return source.length
+		const end = scanHTMLIndexOracle(start, source.length, (index) => {
+			const character = source[index] ?? ''
+			return (
+				!HTML_WHITESPACE.includes(character) && !['=', '/', '"', "'", '<', '>'].includes(character)
+			)
+		})
+		if (end === start) return start + 1
+		const name = lowercaseASCIIOracle(source.slice(start, end))
+		const boundary = scanHTMLIndexOracle(end, source.length, (index) =>
+			HTML_WHITESPACE.includes(source[index] ?? ''),
+		)
+		const assigned = source[boundary] === '='
+		const valueStart = assigned
+			? scanHTMLIndexOracle(boundary + 1, source.length, (index) =>
+					HTML_WHITESPACE.includes(source[index] ?? ''),
+				)
+			: boundary
+		const quote = source[valueStart]
+		const quoted = assigned && (quote === '"' || quote === "'")
+		const content = valueStart + (quoted ? 1 : 0)
+		const finish = assigned
+			? scanHTMLIndexOracle(content, source.length, (index) =>
+					quoted ? source[index] !== quote : !HTML_WHITESPACE.includes(source[index] ?? ''),
+				)
+			: boundary
+		const value =
+			assigned && (quoted ? finish < source.length : finish > content)
+				? decodeEntitiesOracle(source.slice(content, finish))
+				: undefined
+		if (!names.has(name)) {
+			names.set(name, start)
+			attributes.push(value === undefined ? { name } : { name, value })
+		}
+		return finish + (quoted && finish < source.length ? 1 : 0)
+	}, 0)
+	return attributes
+}
+
+// ── scanHTMLAttributeValue oracle (bec4eac) ──────────────────────────────────
+
+/** Reproduces the bec4eac `scanHTMLAttributeValue`. */
+export function scanHTMLAttributeValueOracle(
+	html: string,
+	start: number,
+): HTMLAttributeValue | undefined {
+	const quote = html[start]
+	const quoted = quote === '"' || quote === "'"
+	const content = start + (quoted ? 1 : 0)
+	const end = scanHTMLIndexOracle(content, html.length, (index) => {
+		const character = html[index]
+		if (character === undefined) return false
+		if (quoted ? character === quote : character === '>' || HTML_WHITESPACE.includes(character)) {
+			return false
+		}
+		if (!quoted && ['"', "'", '<', '=', '`'].includes(character)) return false
+		return (
+			isHTMLCodePoint(html.codePointAt(index)) ||
+			(index > content && (html.codePointAt(index - 1) ?? 0) > 0xffff)
+		)
+	})
+	if (end >= html.length) return undefined
+	if (quoted) {
+		if (html[end] !== quote) return undefined
+		const delimiter = html[end + 1]
+		if (
+			delimiter !== '>' &&
+			delimiter !== '/' &&
+			(delimiter === undefined || !HTML_WHITESPACE.includes(delimiter))
+		) {
+			return undefined
+		}
+		return [decodeEntitiesOracle(html.slice(content, end)), end + 1]
+	}
+	const delimiter = html[end]
+	if (
+		end === content ||
+		(delimiter !== '>' && (delimiter === undefined || !HTML_WHITESPACE.includes(delimiter)))
+	) {
+		return undefined
+	}
+	return [decodeEntitiesOracle(html.slice(content, end)), end]
+}
+
+// ── parseStartTag oracle (bec4eac) ───────────────────────────────────────────
+
+/** Reproduces the bec4eac `parseStartTag`, one step object per attribute. */
+export function parseStartTagOracle(html: string, offset: number): HTMLStartTag | undefined {
+	if (!isInteger(offset) || offset < 0 || html[offset] !== '<') return undefined
+	const nameStart = offset + 1
+	if (!/[A-Za-z]/.test(html[nameStart] ?? '')) return undefined
+	const nameEnd = scanHTMLIndexOracle(nameStart, html.length, (index) =>
+		/[A-Za-z0-9:-]/.test(html[index] ?? ''),
+	)
+	const name = lowercaseASCIIOracle(html.slice(nameStart, nameEnd))
+	const steps: Array<{
+		readonly next: number
+		readonly separated: boolean
+		readonly attribute: HTMLAttribute
+	}> = []
+	const names = new Map<string, number>()
+	for (;;) {
+		const state = steps.at(-1) ?? { next: nameEnd, separated: false }
+		const boundary = html[state.next]
+		if (
+			boundary !== '>' &&
+			boundary !== '/' &&
+			!state.separated &&
+			(boundary === undefined || !HTML_WHITESPACE.includes(boundary))
+		) {
+			return undefined
+		}
+		const index =
+			boundary !== '>' && boundary !== '/' && !state.separated
+				? scanHTMLIndexOracle(state.next, html.length, (position) =>
+						HTML_WHITESPACE.includes(html[position] ?? ''),
+					)
+				: state.next
+		const following = html[index]
+		if (following === '>' || following === '/') {
+			if (following === '/' && html[index + 1] !== '>') return undefined
+			return {
+				name,
+				attributes: steps.map((step) => step.attribute),
+				slashed: following === '/',
+				next: index + (following === '/' ? 2 : 1),
+			}
+		}
+		if (following === undefined) return undefined
+		const end = scanHTMLIndexOracle(index, html.length, (position) => {
+			const character = html[position]
+			if (
+				character === undefined ||
+				HTML_WHITESPACE.includes(character) ||
+				['=', '/', '>', '"', "'", '<'].includes(character)
+			) {
+				return false
+			}
+			return (
+				isHTMLCodePoint(html.codePointAt(position)) ||
+				(position > index && (html.codePointAt(position - 1) ?? 0) > 0xffff)
+			)
+		})
+		const delimiter = html[end]
+		if (
+			end === index ||
+			(delimiter !== undefined &&
+				!HTML_WHITESPACE.includes(delimiter) &&
+				delimiter !== '=' &&
+				delimiter !== '/' &&
+				delimiter !== '>')
+		) {
+			return undefined
+		}
+		const attributeName = lowercaseASCIIOracle(html.slice(index, end))
+		if (names.has(attributeName)) return undefined
+		names.set(attributeName, index)
+		const valueStart = scanHTMLIndexOracle(end, html.length, (position) =>
+			HTML_WHITESPACE.includes(html[position] ?? ''),
+		)
+		if (html[valueStart] !== '=') {
+			steps.push({
+				next: valueStart,
+				separated: valueStart > end,
+				attribute: { name: attributeName },
+			})
+			continue
+		}
+		const content = scanHTMLIndexOracle(valueStart + 1, html.length, (position) =>
+			HTML_WHITESPACE.includes(html[position] ?? ''),
+		)
+		const scanned = scanHTMLAttributeValueOracle(html, content)
+		if (scanned === undefined) return undefined
+		steps.push({
+			next: scanned[1],
+			separated: false,
+			attribute: { name: attributeName, value: scanned[0] },
+		})
+	}
+}
+
+// ── scanTag oracle (bec4eac) ─────────────────────────────────────────────────
+
+/** Reproduces the bec4eac `scanTag`, one part object per character. */
+export function scanTagOracle(html: string, offset: number): HTMLTag | undefined {
+	if (html[offset] !== '<') return undefined
+	const final = html[offset + 1] === '/'
+	if (!final) {
+		const parsed = parseStartTagOracle(html, offset)
+		if (parsed !== undefined) {
+			return { name: parsed.name, attributes: parsed.attributes, final: false, next: parsed.next }
+		}
+	}
+	const start = offset + (final ? 2 : 1)
+	if (!/[A-Za-z]/.test(html[start] ?? '')) return undefined
+	const attributesStart = scanHTMLIndexOracle(start, html.length, (index) =>
+		/[A-Za-z0-9:-]/.test(html[index] ?? ''),
+	)
+	const name = lowercaseASCIIOracle(html.slice(start, attributesStart))
+	const parts: Array<{ readonly next: number; readonly value: string }> = []
+	for (;;) {
+		const index = parts.at(-1)?.next ?? attributesStart
+		if (!(index < html.length)) return undefined
+		const character = html[index]
+		if (character === '>') {
+			const source = parts.map((part) => part.value).join('')
+			const trailing = scanHTMLIndexOracle(0, source.length, (position) =>
+				HTML_WHITESPACE.includes(source[source.length - position - 1] ?? ''),
+			)
+			const trimmed = source.slice(0, source.length - trailing)
+			const attributes =
+				trimmed.endsWith('/') &&
+				(trimmed.length === 1 || HTML_WHITESPACE.includes(trimmed[trimmed.length - 2] ?? ''))
+					? trimmed.slice(0, -1)
+					: source
+			return {
+				name,
+				attributes: final ? [] : scanAttributesOracle(attributes),
+				final,
+				next: index + 1,
+			}
+		}
+		if (character !== '"' && character !== "'") {
+			parts.push({ next: index + 1, value: html[index] ?? '' })
+			continue
+		}
+		const end = scanHTMLIndexOracle(index + 1, html.length, (position) => {
+			return html[position] !== character && html[position] !== '<'
+		})
+		if (html[end] === character) {
+			parts.push({ next: end + 1, value: html.slice(index, end + 1) })
+			continue
+		}
+		const first = html.indexOf('>', index + 1)
+		const recovery =
+			first >= 0 && first < end
+				? first
+				: scanHTMLIndexOracle(end, html.length, (position) => html[position] !== '>')
+		if (html[recovery] !== '>') return undefined
+		const source = [...parts.map((part) => part.value), html.slice(index, recovery)].join('')
+		return {
+			name,
+			attributes: final ? [] : scanAttributesOracle(source),
+			final,
+			next: recovery + 1,
+		}
+	}
+}
+
+// ── scanDoctype oracle (bec4eac) ─────────────────────────────────────────────
+
+/** Reproduces the bec4eac `scanDoctype`, which skips a `>` inside a quoted identifier. */
+export function scanDoctypeOracle(html: string, offset: number): HTMLScan<DoctypeNode> | undefined {
+	if (!isInteger(offset) || lowercaseASCIIOracle(html.slice(offset, offset + 9)) !== '<!doctype') {
+		return undefined
+	}
+	const boundary = html[offset + 9]
+	if (boundary !== undefined && boundary !== '>' && !HTML_WHITESPACE.includes(boundary)) {
+		return undefined
+	}
+	const steps: Array<{ readonly value: string; readonly quote: string | undefined }> = []
+	const close = Iterator.from(html.slice(offset + 9).matchAll(/[\s\S]/g)).find((match) => {
+		const quote = steps.at(-1)?.quote
+		const character = match[0]
+		if (quote === undefined && character === '>') return true
+		const opener = character === '"' || character === "'" ? character : undefined
+		const following = quote === undefined ? opener : character === quote ? undefined : quote
+		steps.push({ value: character, quote: following })
+		return false
+	})
+	if (close === undefined) return undefined
+	const end = offset + 9 + close.index
+	const body = steps.map((step) => step.value).join('')
+	const nameStart = scanHTMLIndexOracle(0, body.length, (index) =>
+		HTML_WHITESPACE.includes(body[index] ?? ''),
+	)
+	const nameEnd = scanHTMLIndexOracle(nameStart, body.length, (index) => {
+		return !HTML_WHITESPACE.includes(body[index] ?? '')
+	})
+	const name = lowercaseASCIIOracle(body.slice(nameStart, nameEnd))
+	if (name.length === 0) return undefined
+	const keywordStart = scanHTMLIndexOracle(nameEnd, body.length, (index) =>
+		HTML_WHITESPACE.includes(body[index] ?? ''),
+	)
+	const keywordEnd = scanHTMLIndexOracle(keywordStart, body.length, (index) =>
+		/[A-Za-z]/.test(body[index] ?? ''),
+	)
+	const keyword = lowercaseASCIIOracle(body.slice(keywordStart, keywordEnd))
+	const start = scanHTMLIndexOracle(keywordEnd, body.length, (index) =>
+		HTML_WHITESPACE.includes(body[index] ?? ''),
+	)
+	const quote = body[start]
+	const quoted = quote === '"' || quote === "'"
+	const identifierEnd = quoted
+		? scanHTMLIndexOracle(start + 1, body.length, (index) => body[index] !== quote)
+		: start
+	const identifier =
+		quoted && identifierEnd < body.length ? body.slice(start + 1, identifierEnd) : undefined
+	const publicIdentifier = keyword === 'public' ? identifier : undefined
+	const systemStart =
+		publicIdentifier === undefined
+			? start
+			: scanHTMLIndexOracle(identifierEnd + 1, body.length, (index) =>
+					HTML_WHITESPACE.includes(body[index] ?? ''),
+				)
+	const systemQuote = body[systemStart]
+	const systemQuoted = systemQuote === '"' || systemQuote === "'"
+	const systemEnd = systemQuoted
+		? scanHTMLIndexOracle(systemStart + 1, body.length, (index) => body[index] !== systemQuote)
+		: systemStart
+	const systemIdentifier =
+		keyword === 'system'
+			? identifier
+			: publicIdentifier !== undefined && systemQuoted && systemEnd < body.length
+				? body.slice(systemStart + 1, systemEnd)
+				: undefined
+	const node: DoctypeNode = {
+		category: 'doctype',
+		name,
+		...(publicIdentifier === undefined ? {} : { public: publicIdentifier }),
+		...(systemIdentifier === undefined ? {} : { system: systemIdentifier }),
+	}
+	return { node, next: end + 1 }
+}
+
+// ── scanRawText oracle (bec4eac) ─────────────────────────────────────────────
+
+/** Reproduces the bec4eac `scanRawText`, which closes only before `>` or whitespace. */
+export function scanRawTextOracle(
+	html: string,
+	offset: number,
+	name: string,
+	entities = false,
+): HTMLRawText {
+	const marker = `</${lowercaseASCIIOracle(name)}`
+	const attempts: Array<{ readonly next: number; readonly span: HTMLSpan | undefined }> = []
+	if (offset < html.length) {
+		const start = Math.max(0, Math.trunc(offset))
+		for (const match of html.slice(start).matchAll(/</g)) {
+			const candidate = start + match.index
+			const next = attempts.at(-1)?.next ?? start
+			if (candidate < next) continue
+			if (lowercaseASCIIOracle(html.slice(candidate, candidate + marker.length)) !== marker) {
+				attempts.push({ next: candidate + 1, span: undefined })
+				continue
+			}
+			const boundary = html[candidate + marker.length]
+			if (boundary !== '>' && (boundary === undefined || !HTML_WHITESPACE.includes(boundary))) {
+				attempts.push({ next: candidate + marker.length, span: undefined })
+				continue
+			}
+			const end = html.indexOf('>', candidate + marker.length)
+			if (end < 0) break
+			attempts.push({ next: end + 1, span: { start: offset, end: candidate } })
+			break
+		}
+	}
+	const found = attempts.find((entry) => entry.span !== undefined)
+	const span = found?.span ?? { start: offset, end: html.length }
+	const value = html.slice(offset, span.end)
+	return {
+		node: { category: 'text', value: entities ? decodeEntitiesOracle(value) : value },
+		span,
+		next: found?.next ?? html.length,
+		closed: found !== undefined,
+	}
+}
+
+// ── parseProvenance oracle (bec4eac) ─────────────────────────────────────────
+
+/** Reproduces the bec4eac `HTMLParse` walk over the bec4eac tokenizer oracles. */
+export class HTMLParseOracle {
+	readonly #source: string
+	readonly #offsets: readonly number[]
+	readonly #spans = new Map<HTMLNode, HTMLSpan>()
+	readonly #children: HTMLNode[] = []
+	readonly #siblings: HTMLNode[][] = [this.#children]
+	readonly #stack: Array<{
+		readonly name: string
+		readonly children: HTMLNode[]
+		readonly element?: ElementNode
+		readonly start: number
+	}> = []
+	readonly #stackPositions = new Map<string, number[]>()
+	readonly #overflow: string[] = []
+	readonly #overflowPositions = new Map<string, number[]>()
+	readonly #result: HTMLParseResult
+	#index = 0
+
+	constructor(html: string) {
+		const [source, offsets] = normalizeSourceOracle(html)
+		this.#source = source
+		this.#offsets = offsets
+		this.#stack.push({ name: '', children: this.#children, start: 0 })
+		while (this.#index < this.#source.length) {
+			const tokenStart = this.#index
+			const parent = this.#stack[this.#stack.length - 1]
+			if (parent === undefined) break
+			if (this.#source[this.#index] !== '<') {
+				const next = this.#source.indexOf('<', this.#index)
+				const end = next < 0 ? this.#source.length : next
+				const value = decodeEntitiesOracle(this.#source.slice(this.#index, end))
+				if (value.length > 0) {
+					const node: TextNode = { category: 'text', value }
+					parent.children.push(node)
+					const span = projectSpanOracle(this.#offsets, this.#index, end)
+					if (span !== undefined) this.#spans.set(node, span)
+				}
+				this.#index = end
+				continue
+			}
+			if (this.#source.startsWith('<!--', this.#index)) {
+				const comment = scanComment(this.#source, this.#index)
+				if (comment !== undefined) {
+					parent.children.push(comment.node)
+					const span = projectSpanOracle(this.#offsets, this.#index, comment.next)
+					if (span !== undefined) this.#spans.set(comment.node, span)
+					this.#index = comment.next
+					continue
+				}
+			}
+			if (lowercaseASCIIOracle(this.#source.slice(this.#index, this.#index + 9)) === '<!doctype') {
+				const doctype = scanDoctypeOracle(this.#source, this.#index)
+				if (doctype !== undefined) {
+					parent.children.push(doctype.node)
+					const span = projectSpanOracle(this.#offsets, this.#index, doctype.next)
+					if (span !== undefined) this.#spans.set(doctype.node, span)
+					this.#index = doctype.next
+					continue
+				}
+				if (this.#source.indexOf('>', this.#index + 2) < 0) {
+					this.#index = this.#source.length
+					continue
+				}
+			}
+			if (
+				this.#source.startsWith('<!', this.#index) ||
+				this.#source.startsWith('<?', this.#index)
+			) {
+				const comment = scanComment(this.#source, this.#index)
+				if (comment !== undefined) {
+					parent.children.push(comment.node)
+					const span = projectSpanOracle(this.#offsets, this.#index, comment.next)
+					if (span !== undefined) this.#spans.set(comment.node, span)
+					this.#index = comment.next
+					continue
+				}
+			}
+			const marker = this.#source[this.#index + 1]
+			const tagLike =
+				/[A-Za-z]/.test(marker ?? '') || marker === '/' || marker === '!' || marker === '?'
+			if (!tagLike) {
+				const node: TextNode = { category: 'text', value: '<' }
+				parent.children.push(node)
+				const span = projectSpanOracle(this.#offsets, this.#index, this.#index + 1)
+				if (span !== undefined) this.#spans.set(node, span)
+				this.#index += 1
+				continue
+			}
+			const tag = scanTagOracle(this.#source, this.#index)
+			if (tag === undefined) {
+				const end = this.#source.indexOf('>', this.#index + 1)
+				this.#index = end < 0 ? this.#source.length : end + 1
+				continue
+			}
+			this.#index = tag.next
+			if (tag.final && VOID_ELEMENTS.includes(tag.name)) continue
+			const [stackTarget, overflowTarget] = this.#target(tag)
+			while (this.#overflow.length > overflowTarget) {
+				const removed = this.#overflow.pop()
+				if (removed === undefined) continue
+				const positions = this.#overflowPositions.get(removed)
+				positions?.pop()
+				if (positions?.length === 0) this.#overflowPositions.delete(removed)
+			}
+			while (this.#stack.length > stackTarget) {
+				const removed = this.#stack.pop()
+				if (removed === undefined) continue
+				if (removed.element !== undefined) {
+					const end = tag.final && removed.name === tag.name ? tag.next : tokenStart
+					const span = projectSpanOracle(this.#offsets, removed.start, end)
+					if (span !== undefined) this.#spans.set(removed.element, span)
+				}
+				const positions = this.#stackPositions.get(removed.name)
+				positions?.pop()
+				if (positions?.length === 0) this.#stackPositions.delete(removed.name)
+			}
+			if (tag.final) continue
+			const current = this.#stack[this.#stack.length - 1]
+			if (current === undefined) break
+			if (RAW_ELEMENTS.includes(tag.name) || LITERAL_ELEMENTS.includes(tag.name)) {
+				const raw = scanRawTextOracle(
+					this.#source,
+					this.#index,
+					tag.name,
+					LITERAL_ELEMENTS.includes(tag.name),
+				)
+				if (this.#stack.length <= MAX_DEPTH) {
+					const element: ElementNode = {
+						category: 'element',
+						name: tag.name,
+						attributes: tag.attributes,
+						children: [raw.node],
+					}
+					current.children.push(element)
+					const rawSpan = projectSpanOracle(this.#offsets, raw.span.start, raw.span.end)
+					if (rawSpan !== undefined) this.#spans.set(raw.node, rawSpan)
+					const elementSpan = projectSpanOracle(this.#offsets, tokenStart, raw.next)
+					if (elementSpan !== undefined) this.#spans.set(element, elementSpan)
+				} else {
+					current.children.push(raw.node)
+					const rawSpan = projectSpanOracle(this.#offsets, raw.span.start, raw.span.end)
+					if (rawSpan !== undefined) this.#spans.set(raw.node, rawSpan)
+				}
+				this.#index = raw.next
+				continue
+			}
+			if (VOID_ELEMENTS.includes(tag.name)) {
+				if (this.#stack.length <= MAX_DEPTH) {
+					const element: ElementNode = {
+						category: 'element',
+						name: tag.name,
+						attributes: tag.attributes,
+						children: [],
+					}
+					current.children.push(element)
+					const span = projectSpanOracle(this.#offsets, tokenStart, tag.next)
+					if (span !== undefined) this.#spans.set(element, span)
+				}
+				continue
+			}
+			if (this.#stack.length > MAX_DEPTH) {
+				const positions = this.#overflowPositions.get(tag.name)
+				if (positions === undefined) {
+					this.#overflowPositions.set(tag.name, [this.#overflow.length])
+				} else {
+					positions.push(this.#overflow.length)
+				}
+				this.#overflow.push(tag.name)
+				continue
+			}
+			const elementChildren: HTMLNode[] = []
+			const element: ElementNode = {
+				category: 'element',
+				name: tag.name,
+				attributes: tag.attributes,
+				children: elementChildren,
+			}
+			current.children.push(element)
+			this.#siblings.push(elementChildren)
+			const positions = this.#stackPositions.get(tag.name)
+			if (positions === undefined) {
+				this.#stackPositions.set(tag.name, [this.#stack.length])
+			} else {
+				positions.push(this.#stack.length)
+			}
+			this.#stack.push({ name: tag.name, children: elementChildren, element, start: tokenStart })
+		}
+		while (this.#stack.length > 1) {
+			const removed = this.#stack.pop()
+			if (removed?.element !== undefined) {
+				const span = projectSpanOracle(this.#offsets, removed.start, this.#source.length)
+				if (span !== undefined) this.#spans.set(removed.element, span)
+			}
+		}
+		for (const siblings of this.#siblings) this.#coalesce(siblings)
+		const document: HTMLDocument = { category: 'document', children: this.#children }
+		const span = projectSpanOracle(this.#offsets, 0, this.#source.length)
+		if (span !== undefined) this.#spans.set(document, span)
+		this.#result = [document, this.#spans]
+	}
+
+	get result(): HTMLParseResult {
+		return this.#result
+	}
+
+	#target(tag: HTMLTag): readonly [stack: number, overflow: number] {
+		const match = tag.final
+			? findOpenPosition(this.#stackPositions, this.#overflowPositions, tag.name)
+			: this.#implied(tag.name)
+		if (match === undefined) return [this.#stack.length, this.#overflow.length]
+		return match.overflow ? [this.#stack.length, match.position] : [match.position, 0]
+	}
+
+	#implied(name: string): HTMLOpenPosition | undefined {
+		const candidates = Object.entries(IMPLIED_CLOSERS)
+			.flatMap(([open, closers]) => {
+				if (!closers.includes(name)) return []
+				const match = findOpenPosition(this.#stackPositions, this.#overflowPositions, open)
+				return match === undefined ? [] : [{ name: open, ...match }]
+			})
+			.sort(
+				(left, right) =>
+					projectDepth(right.overflow, right.position, this.#stack.length) -
+					projectDepth(left.overflow, left.position, this.#stack.length),
+			)
+		return candidates.reduce<HTMLOpenPosition | undefined>((previous, candidate) => {
+			const depth = projectDepth(candidate.overflow, candidate.position, this.#stack.length)
+			const barriers = Object.hasOwn(IMPLIED_BARRIERS, candidate.name)
+				? IMPLIED_BARRIERS[candidate.name]
+				: undefined
+			const blocked = barriers?.some((barrier) => {
+				const match = findOpenPosition(this.#stackPositions, this.#overflowPositions, barrier)
+				return (
+					match !== undefined &&
+					projectDepth(match.overflow, match.position, this.#stack.length) > depth
+				)
+			})
+			return blocked ? previous : candidate
+		}, undefined)
+	}
+
+	#coalesce(siblings: HTMLNode[]): void {
+		const starts = siblings.flatMap((sibling, index) =>
+			sibling.category === 'text' && siblings[index - 1]?.category === 'text' ? [] : [index],
+		)
+		const merged = starts.map((start, position): HTMLNode => {
+			const nodes = siblings.slice(start, starts[position + 1])
+			const first = nodes[0]
+			if (first === undefined) throw new Error('Missing parsed sibling')
+			if (first.category !== 'text') return first
+			const text = nodes.filter((node): node is TextNode => node.category === 'text')
+			const node: TextNode = { category: 'text', value: text.map((child) => child.value).join('') }
+			const last = text[text.length - 1]
+			const origin = this.#spans.get(first)?.start
+			const end = last === undefined ? undefined : this.#spans.get(last)?.end
+			if (origin !== undefined && end !== undefined) {
+				this.#spans.set(node, { start: origin, end })
+			}
+			for (const child of text) this.#spans.delete(child)
+			return node
+		})
+		for (const [index, node] of merged.entries()) siblings[index] = node
+		siblings.length = merged.length
+	}
+}
+
+/** Parses through the bec4eac walk, the oracle the parse differential compares against. */
+export function parseProvenanceOracle(html: string): HTMLParseResult {
+	return new HTMLParseOracle(html).result
+}
+
+// ── Parse differential corpora ───────────────────────────────────────────────
+
+/**
+ * Builds the parse differential's source corpus: the `buildHTMLRoundtripCorpus` sources, then
+ * the inputs that reach the latch, the CRLF shifts, and implied closes in depth overflow.
+ *
+ * @returns Source strings for the parse differential
+ */
+export function buildHTMLDifferentialSources(): readonly string[] {
+	return [
+		'',
+		'plain text &amp; entities',
+		'<!DOCTYPE html><main><article><h1>Title</h1><p>Lead <strong>bold</strong>.</p></article></main>',
+		'<html lang=en><head><title>A &amp; B</title></head><body><nav>Menu</nav><main><p>Body<br>line</p></main></body></html>',
+		'<p>a<br>b</br>c<img src=x></p>',
+		'<script>if (a < b) &amp;<style>x</style></SCRIPT><style><b>&copy;</b></style>',
+		'<title>&lt;b&gt;&amp;</TITLE><textarea>&copy;</textarea>',
+		'<ul><li>a<li>b</ul>',
+		'<dl><dt>a<dd>b<dt>c</dl>',
+		'<select><option>a<option>b<optgroup><option>c</select>',
+		'<ruby><rt>a<rp>b<rt>c</ruby>',
+		'<p>one<div>two</div><table><tr><td>x<td>y<tr><th>z</table>',
+		'<table><thead><tr><th align=" RIGHT ">Head</th></tr></thead><tbody><tr><td align="left">Cell</td></tr></tbody></table>',
+		'<b><i>x</b>y</i>',
+		'</p>kept</unknown>',
+		'<my-widget data-x=1>hello</my-widget>',
+		'<DIV ID=first id=second CLASS="x">x</DIV>',
+		'<div disabled title="oops><p>safe</p>',
+		'1 < 2 <<x',
+		'<?work?><!ENTITY x><![CDATA[a<b]]>',
+		'<!--a--b-->',
+		'<!--a---->',
+		'<!--one--two--three-->',
+		'<!-->x-->',
+		'<!--->x-->',
+		'<!--a--!>tail',
+		'a<!--open',
+		'<div>kept<span',
+		buildDeepHTMLInput(MAX_DEPTH + 20, 'deep text'),
+		'<p>a\r\nb\rc\0d</p>',
+		'before<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.01//EN" "legacy.dtd">after',
+		'<a>one<b>two</a>three</b><custom>four',
+		'<script>unterminated <b>&amp;',
+		"<a '>'".repeat(40),
+		'<a ">"'.repeat(40),
+		"<a 'x'>".repeat(40),
+		'</ ><a>',
+		'<a "x</ ><b>c',
+		'a\r\n\r\nb\r\r\n<p\r\nclass=x>c\r\n</p>',
+		`${'<div>'.repeat(MAX_DEPTH + 4)}<p>a<p>b<li>c<li>d<dt>e<dd>f${'</div>'.repeat(MAX_DEPTH + 4)}`,
+		`${'<div>'.repeat(MAX_DEPTH - 2)}<ul><li>a<p>b<li>c<button><p>d<li>e`,
+		`<li>${'<span>'.repeat(MAX_DEPTH - 1)}<tr><td>x<tr>y</tr><li>z`,
+		'<table><tr><td><p><button>x<td>y',
+		'<p><b>x<div>y',
+		'&#x41;&#65;&#0;&#xD800;&#1114112;&amp&amp;&unknown;&#;&#x;&;&#99999999999999999999;',
+	]
+}
+
+/**
+ * Reports whether a source holds a token whose answer D1, D3, Q4, or Q5 changes: a doctype
+ * with a quote before its first `>`, a raw or literal close tag followed by `/` or by
+ * whitespace with no later `>`, a `head` start tag, or a preformatted start tag followed by a
+ * newline, a carriage return, or a line-feed reference.
+ *
+ * @param source - The parse input
+ * @returns True if the source lies in the differential's named filter; false otherwise
+ */
+export function isHTMLRecoveryTrigger(source: string): boolean {
+	return (
+		/<!doctype[^>]*["']/i.test(source) ||
+		/<\/(?:script|style|textarea|title)(?:\/|[\t\n\f\r ][^>]*$)/i.test(source) ||
+		/<head(?:[\t\n\f\r />]|$)/i.test(source) ||
+		/<(?:listing|pre|textarea)\b[^>]*>(?:\n|\r|&#0*10;|&#x0*a;|&NewLine;)/i.test(source)
+	)
+}
+
+/**
+ * Builds seeded start- and close-tag sequences over the `IMPLIED_CLOSERS` keys, their closers,
+ * and their `IMPLIED_BARRIERS` rows, each tag followed by text, with every second sequence
+ * nested beneath enough `div` elements to reach depth overflow.
+ *
+ * @param count - The number of sequences
+ * @param seed - The generator seed
+ * @returns The generated sources
+ */
+export function buildHTMLImpliedSources(count: number, seed: number): readonly string[] {
+	const names = [
+		...new Set([
+			...Object.entries(IMPLIED_CLOSERS).flatMap(([open, closers]) => [open, ...closers]),
+			...Object.values(IMPLIED_BARRIERS).flat(),
+		]),
+	]
+	const random = seededRandom(seed)
+	return Array.from({ length: count }, (_, index) => {
+		const size = 2 + Math.floor(random() * 6)
+		const tags = Array.from({ length: size }, () => {
+			const name = names[Math.floor(random() * names.length)] ?? 'p'
+			return random() < 0.2 ? `</${name}>x` : `<${name}>x`
+		}).join('')
+		return index % 2 === 0 ? tags : `${'<div>'.repeat(MAX_DEPTH - 3)}${tags}`
+	})
+}
+
+/**
+ * Enumerates every string over an alphabet from length 1 through a maximum length.
+ *
+ * @param alphabet - The characters to combine
+ * @param length - The longest string to enumerate
+ * @returns Every string, shortest first
+ */
+export function buildHTMLAlphabetSources(alphabet: string, length: number): readonly string[] {
+	return Array.from({ length }, (_, index) => index + 1).flatMap((size) =>
+		Array.from({ length: alphabet.length ** size }, (_, ordinal) =>
+			Array.from(
+				{ length: size },
+				(__, place) =>
+					alphabet[Math.floor(ordinal / alphabet.length ** place) % alphabet.length] ?? '',
+			).join(''),
+		),
+	)
+}
+
+/**
+ * Projects a parse result onto a JSON string of its document and of each node's span in
+ * walk order, so two parses compare without identity-keyed map lookups.
+ *
+ * @param result - The parse result
+ * @returns The comparable JSON string
+ */
+export function describeHTMLParse(result: HTMLParseResult): string {
+	const [document, spans] = result
+	const nodes = [...walkNodes(document)]
+	return JSON.stringify([document, spans.size, nodes.map((node) => spans.get(node) ?? null)])
+}
+
+// ── Parser matrix catalogs and cases ─────────────────────────────────────────
+
+/** Lists the open-stack states the head rows of `parsers.md` read. */
+export const PARSER_HEAD_STATES: readonly string[] = Object.freeze(['closed', 'open', 'barred'])
+
+/** Lists the token events the head rows of `parsers.md` read. */
+export const PARSER_HEAD_EVENTS: readonly string[] = Object.freeze([
+	'metadataStart',
+	'barrierStart',
+	'headStart',
+	'otherStart',
+	'blankText',
+	'contentText',
+	'mixedText',
+	'comment',
+	'headClose',
+	'barrierClose',
+])
+
+/** Lists the source leads the preformatted rows of `parsers.md` read. */
+export const PARSER_FEED_LEADS: readonly string[] = Object.freeze([
+	'newline',
+	'reference',
+	'crlf',
+	'doubled',
+	'plain',
+	'markup',
+])
+
+/**
+ * Finds the element names above the first node a predicate accepts, outermost first.
+ *
+ * @param document - The parsed document
+ * @param accept - The predicate the sought node satisfies
+ * @returns The ancestor element names, or `undefined` when no node satisfies the predicate
+ */
+export function findHTMLAncestors(
+	document: HTMLDocument,
+	accept: (node: HTMLNode) => boolean,
+): readonly string[] | undefined {
+	const pending = document.children.map(
+		(child): readonly [node: HTMLNode, path: readonly string[]] => [child, []],
+	)
+	while (pending.length > 0) {
+		const entry = pending.pop()
+		if (entry === undefined) continue
+		const [node, path] = entry
+		if (accept(node)) return path
+		if (node.category !== 'element') continue
+		for (const child of node.children) pending.push([child, [...path, node.name]])
+	}
+	return undefined
+}
+
+/**
+ * Reads the head state an ancestor path implies: `closed` without a `head`, `barred` when a
+ * `template` or `noframes` sits inside the deepest `head`, and `open` otherwise.
+ *
+ * @param path - Ancestor element names, outermost first
+ * @returns The head state
+ */
+export function readHTMLHeadState(path: readonly string[]): string {
+	const head = path.lastIndexOf('head')
+	if (head < 0) return 'closed'
+	const barrier = Math.max(path.lastIndexOf('template'), path.lastIndexOf('noframes'))
+	return barrier > head ? 'barred' : 'open'
+}
+
+/**
+ * Reads where a node with an ancestor path lands: `barrier` inside a barrier element within
+ * `head`, `head` inside `head`, and `after` outside every `head`.
+ *
+ * @param path - Ancestor element names, outermost first
+ * @returns The placement
+ */
+export function readHTMLPlacement(path: readonly string[]): string {
+	const head = path.lastIndexOf('head')
+	const barrier = Math.max(path.lastIndexOf('template'), path.lastIndexOf('noframes'))
+	if (barrier >= 0 && barrier > head && head >= 0) return 'barrier'
+	return head >= 0 ? 'head' : 'after'
+}
+
+/**
+ * Parses one head-state case and reads its state after the token and its token placement.
+ *
+ * @param from - The state the prefix builds
+ * @param event - The token event
+ * @param token - The token source
+ * @returns The matrix case
+ */
+export function observeHTMLHeadCase(from: string, event: string, token: string): MatrixCase {
+	const prefix = from === 'closed' ? '' : from === 'open' ? '<head>' : '<head><template>'
+	const [document] = parseProvenance(`${prefix}${token}<meta name=probe>`)
+	const probe = findHTMLAncestors(
+		document,
+		(node) =>
+			node.category === 'element' && node.attributes.some((entry) => entry.value === 'probe'),
+	)
+	const blank = event === 'blankText'
+	const marked = findHTMLAncestors(document, (node) => {
+		if (node.category === 'element') return node.attributes.some((entry) => entry.value === 'token')
+		if (node.category === 'comment') return node.value === 'token'
+		return node.category === 'text' && (blank ? node.value === token : node.value.includes('token'))
+	})
+	const split =
+		event === 'mixedText' &&
+		findHTMLAncestors(document, (node) => node.category === 'text' && node.value === 'token') !==
+			undefined &&
+		findHTMLAncestors(document, (node) => node.category === 'text' && node.value === ' ')?.at(
+			-1,
+		) === 'head'
+	return {
+		label: `head/${from}/${event}/${token}`,
+		subject: { scope: 'head', from, event },
+		observed: {
+			to: readHTMLHeadState(probe ?? []),
+			placement: split ? 'split' : marked === undefined ? 'absent' : readHTMLPlacement(marked),
+		},
+	}
+}
+
+/**
+ * Parses one preformatted case and reads whether its first text starts after a dropped
+ * newline.
+ *
+ * @param element - The preformatted element name
+ * @param lead - The lead kind
+ * @param source - The source written directly after the start tag, before `x`
+ * @returns The matrix case
+ */
+export function observeHTMLFeedCase(element: string, lead: string, source: string): MatrixCase {
+	const [document, spans] = parseProvenance(`<${element}>${source}x</${element}>`)
+	const host = document.children[0]
+	const first = host?.category === 'element' ? host.children[0] : undefined
+	const start = first?.category === 'text' ? spans.get(first)?.start : undefined
+	return {
+		label: `feed/${element}/${lead}`,
+		subject: { scope: 'feed', element, lead },
+		observed: {
+			feed: start !== undefined && start > element.length + 2 ? 'dropped' : 'kept',
+		},
+	}
+}
+
+/** Collects real parse executions for every `parsers.md` subject. */
+export function collectParserMatrixCases(): readonly MatrixCase[] {
+	const tokens: ReadonlyArray<readonly [event: string, token: string]> = [
+		['metadataStart', '<meta name=token>'],
+		['metadataStart', '<link rel=token>'],
+		['metadataStart', '<noscript name=token>'],
+		['barrierStart', '<template name=token>'],
+		['barrierStart', '<noframes name=token>'],
+		['headStart', '<head name=token>'],
+		['otherStart', '<p name=token>'],
+		['otherStart', '<div name=token>'],
+		['otherStart', '<body name=token>'],
+		['blankText', ' \n\t'],
+		['contentText', 'token'],
+		['contentText', '&nbsp;token'],
+		['mixedText', ' token'],
+		['comment', '<!--token-->'],
+		['headClose', '</head>'],
+		['barrierClose', '</template>'],
+	]
+	const feeds: ReadonlyArray<readonly [lead: string, source: string]> = [
+		['newline', '\n'],
+		['reference', '&#10;'],
+		['reference', '&NewLine;'],
+		['crlf', '\r\n'],
+		['doubled', '\n\n'],
+		['plain', ''],
+		['markup', '<!---->\n'],
+	]
+	return [
+		...PARSER_HEAD_STATES.flatMap((from) =>
+			tokens.map(([event, token]) => observeHTMLHeadCase(from, event, token)),
+		),
+		...PREFORMATTED_ELEMENTS.flatMap((element) =>
+			feeds.map(([lead, source]) => observeHTMLFeedCase(element, lead, source)),
+		),
+	]
 }

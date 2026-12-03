@@ -13,6 +13,7 @@ import {
 	encodeText,
 	extractRegion,
 	findOpenPosition,
+	findRawClose,
 	foldNode,
 	isBlockElement,
 	isEmptyElement,
@@ -74,10 +75,22 @@ import {
 	extractBaselineRegion,
 	foldBaselineNode,
 	hasAdjacentHTMLText,
+	buildHTMLAlphabetSources,
+	buildHTMLDifferentialSources,
+	buildHTMLSanitizerCorpus,
+	decodeEntitiesOracle,
+	lowercaseASCIIOracle,
 	mergeBaselineText,
+	normalizeSourceOracle,
+	parseStartTagOracle,
+	projectSpanOracle,
 	pruneBaselineDocument,
 	renderBaselineHTML,
 	rewriteBaselineDocument,
+	scanAttributesOracle,
+	scanHTMLAttributeValueOracle,
+	scanHTMLIndexOracle,
+	scanTagOracle,
 	throwHostileHTMLGetter,
 	walkBaselineNodes,
 } from '../../setup.js'
@@ -145,15 +158,17 @@ describe('HTML escaping and URL helpers', () => {
 		).toBe('<p>x</p>')
 	})
 
-	it('`normalizeSource` maps normalized boundaries to original UTF-16 offsets', () => {
-		const [source, offsets] = normalizeSource('A\r\n𝕏\r\0B')
+	it('`normalizeSource` records each CRLF shift and projects boundaries to original UTF-16 offsets', () => {
+		const [source, shifts] = normalizeSource('A\r\n𝕏\r\0B')
 		expect(source).toBe('A\n𝕏\n\uFFFDB')
-		expect(offsets).toEqual([0, 1, 3, 4, 5, 6, 7, 8])
-		expect(projectSpan(offsets, 2, 4)).toEqual({ start: 3, end: 5 })
+		expect(shifts).toEqual([1])
+		expect(projectSpan(shifts, 2, 4)).toEqual({ start: 3, end: 5 })
 	})
 
-	it('`projectSpan` refuses an uncovered boundary', () => {
-		expect(projectSpan([0, 1], 1, 2)).toBeUndefined()
+	it('`projectSpan` moves a boundary past every shift strictly below it', () => {
+		expect(projectSpan([1], 1, 2)).toEqual({ start: 1, end: 3 })
+		expect(projectSpan([0, 1, 2], 0, 3)).toEqual({ start: 0, end: 6 })
+		expect(projectSpan([], 4, 9)).toEqual({ start: 4, end: 9 })
 	})
 
 	it('`findOpenPosition` returns the last represented position of an open name', () => {
@@ -561,10 +576,9 @@ describe('scanning pieces', () => {
 			name: 'html',
 			system: 'about:legacy-compat',
 		})
-		expect(scanDoctype('<!doctype html SYSTEM "identifier>part">', 0)?.node).toEqual({
-			category: 'doctype',
-			name: 'html',
-			system: 'identifier>part',
+		expect(scanDoctype('<!doctype html SYSTEM "identifier>part">', 0)).toEqual({
+			node: { category: 'doctype', name: 'html', system: 'identifier' },
+			next: 34,
 		})
 		expect(scanDoctype('<!doctype html', 0)).toBeUndefined()
 	})
@@ -1794,5 +1808,145 @@ describe('AST walkers', () => {
 			['comment', 1, []],
 			['document', 0, ['element[-]', 'comment[]']],
 		])
+	})
+})
+
+describe('tokenizer rewrites against their bec4eac oracles', () => {
+	const corpus = [
+		...buildHTMLDifferentialSources(),
+		...buildHTMLSanitizerCorpus().map((entry) => entry.source),
+	]
+
+	it('`normalizeSource` returns an input without a carriage return or NUL with no shifts', () => {
+		for (const source of ['', 'plain', '<p>a\nb</p>', '\u{1d54f}\n\t&amp;']) {
+			const [normalized, shifts] = normalizeSource(source)
+			expect(Object.is(normalized, source)).toBe(true)
+			expect(shifts).toEqual([])
+		}
+	})
+
+	it('`projectSpan` equals the dense-map oracle at every boundary of every corpus input', () => {
+		const sources = [
+			...corpus,
+			...buildHTMLAlphabetSources('\r\na\0', 6),
+			'\r\n'.repeat(70),
+			'a\r\r\nb\r\n\r\nc\rd\r\n',
+		]
+		const mismatches = sources.flatMap((source) => {
+			const [normalized, shifts] = normalizeSource(source)
+			const [expected, offsets] = normalizeSourceOracle(source)
+			const boundaries = Array.from({ length: normalized.length + 1 }, (_, boundary) => boundary)
+			const drift = boundaries.filter((boundary) => {
+				const span = projectSpan(shifts, boundary, normalized.length - boundary)
+				const oracle = projectSpanOracle(offsets, boundary, normalized.length - boundary)
+				return span.start !== oracle?.start || span.end !== oracle.end
+			})
+			return normalized === expected && drift.length === 0 ? [] : [JSON.stringify(source)]
+		})
+		expect(mismatches).toEqual([])
+	})
+
+	it('matches the oracles of `decodeEntities` and `lowercaseASCII` over the corpus and generated strings', () => {
+		const sources = [
+			...corpus,
+			...buildHTMLAlphabetSources('&#xX;1aA', 5),
+			...buildHTMLAlphabetSources('&#;0', 6),
+			...buildHTMLAlphabetSources('AZaz@[`{Ä', 4),
+			'&#x10FFFF;&#x110000;&#xd800;&#0;&#65;&NewLine;&ThickSpace;&amp&ampx;&AMP;',
+		]
+		const mismatches = sources.filter(
+			(source) =>
+				decodeEntities(source) !== decodeEntitiesOracle(source) ||
+				lowercaseASCII(source) !== lowercaseASCIIOracle(source),
+		)
+		expect(mismatches).toEqual([])
+		expect(Object.is(decodeEntities('no reference'), 'no reference')).toBe(true)
+		expect(lowercaseASCII('ÀBC-Ä')).toBe('Àbc-Ä')
+	})
+
+	it('matches the oracles of `parseStartTag`, `scanTag`, `scanAttributes`, and `scanHTMLAttributeValue` at every offset', () => {
+		const generated = buildHTMLAlphabetSources(' a=/"\'<>\t&`', 4)
+		const sources = [
+			...corpus,
+			...generated,
+			...generated.map((source) => `<a${source}`),
+			...generated.map((source) => `</a${source}`),
+			'<a \u{1d54f}=x \u{1d54f}y="\u{1d54f}">',
+			'<a b="\udc00">',
+		]
+		const mismatches = sources.flatMap((source) => {
+			const offsets = Array.from({ length: source.length }, (_, offset) => offset)
+			const drift = offsets.filter(
+				(offset) =>
+					JSON.stringify(parseStartTag(source, offset)) !==
+						JSON.stringify(parseStartTagOracle(source, offset)) ||
+					JSON.stringify(scanTag(source, offset)) !==
+						JSON.stringify(scanTagOracle(source, offset)) ||
+					JSON.stringify(scanHTMLAttributeValue(source, offset)) !==
+						JSON.stringify(scanHTMLAttributeValueOracle(source, offset)),
+			)
+			const attributes =
+				JSON.stringify(scanAttributes(source)) === JSON.stringify(scanAttributesOracle(source))
+			return attributes && drift.length === 0 ? [] : [JSON.stringify(source)]
+		})
+		expect(mismatches).toEqual([])
+	})
+
+	it('`scanHTMLIndex` calls its predicate on the oracle bisection indices in the same order', () => {
+		const bounds = [
+			[0, 0],
+			[0, 1],
+			[0, 7],
+			[3, 20],
+			[0.5, 3],
+			[5, 2],
+			[2, 2.5],
+		]
+		for (const [start = 0, end = 0] of bounds) {
+			for (let limit = -1; limit <= 21; limit += 1) {
+				const calls: number[] = []
+				const oracleCalls: number[] = []
+				const result = scanHTMLIndex(start, end, (index) => {
+					calls.push(index)
+					return index < limit
+				})
+				const oracle = scanHTMLIndexOracle(start, end, (index) => {
+					oracleCalls.push(index)
+					return index < limit
+				})
+				expect([result, calls]).toEqual([oracle, oracleCalls])
+			}
+		}
+	})
+
+	it('`findRawClose` matches a close tag under ASCII case folding before a tag boundary only', () => {
+		expect(findRawClose('a</SCRIPT/b>', 'script', 0)).toBe(1)
+		expect(findRawClose('a</scripts>', 'script', 0)).toBeUndefined()
+		expect(findRawClose('</SCRİPT>', 'script', 0)).toBeUndefined()
+		expect(findRawClose('</script >', 'script', 0)).toBeUndefined()
+		expect(findRawClose('</script', 'script', 0)).toBeUndefined()
+		expect(findRawClose('</style></style>', 'STYLE', 1)).toBe(8)
+		for (const boundary of ['\t', '\n', '\f', '\r', ' ', '/', '>']) {
+			expect(findRawClose(`x</Title${boundary}`, 'title', 0)).toBe(1)
+		}
+		for (const boundary of ['\v', ' ', ' ', 'x', '-', '<']) {
+			expect(findRawClose(`x</title${boundary}`, 'title', 0)).toBeUndefined()
+		}
+	})
+
+	it('`scanRawText` ends a raw body at a slash boundary and at a close tag with no `>`', () => {
+		expect(scanRawText('a</script/b>c', 0, 'script')).toEqual({
+			node: { category: 'text', value: 'a' },
+			span: { start: 0, end: 1 },
+			next: 12,
+			closed: true,
+		})
+		expect(scanRawText('a</style/', 0, 'style')).toEqual({
+			node: { category: 'text', value: 'a' },
+			span: { start: 0, end: 1 },
+			next: 9,
+			closed: false,
+		})
+		expect(scanRawText('a</style', 0, 'style').node.value).toBe('a</style')
 	})
 })

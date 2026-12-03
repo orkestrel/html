@@ -8,7 +8,9 @@ import {
 	IMPLIED_BARRIERS,
 	IMPLIED_CLOSERS,
 	LITERAL_ELEMENTS,
+	METADATA_ELEMENTS,
 	NAMED_ENTITIES,
+	PREFORMATTED_ELEMENTS,
 	RAW_ELEMENTS,
 	REGION_ELEMENTS,
 	SAFE_ATTRIBUTES,
@@ -220,7 +222,8 @@ describe('behavioral collection invariants', () => {
 	})
 
 	it('defines the scope barriers for every implied-close entry', () => {
-		expect(Object.keys(IMPLIED_BARRIERS)).toEqual(Object.keys(IMPLIED_CLOSERS))
+		expect(Object.keys(IMPLIED_BARRIERS)).toEqual([...Object.keys(IMPLIED_CLOSERS), 'head'])
+		expect(IMPLIED_BARRIERS.head).toEqual(['noframes', 'template'])
 		expect(IMPLIED_BARRIERS.p).toEqual([
 			'applet',
 			'button',
@@ -365,5 +368,25 @@ describe('behavioral collection invariants', () => {
 		for (const open of ['td', 'th', 'tr', 'thead', 'tbody', 'tfoot']) {
 			expect(IMPLIED_BARRIERS[open]).toEqual(['html', 'table', 'template'])
 		}
+	})
+
+	it('lists the head-keeping metadata start tags and the preformatted elements', () => {
+		expect(METADATA_ELEMENTS).toEqual([
+			'base',
+			'basefont',
+			'bgsound',
+			'link',
+			'meta',
+			'noframes',
+			'noscript',
+			'script',
+			'style',
+			'template',
+			'title',
+		])
+		expect(PREFORMATTED_ELEMENTS).toEqual(['listing', 'pre', 'textarea'])
+		expect(Object.isFrozen(METADATA_ELEMENTS)).toBe(true)
+		expect(Object.isFrozen(PREFORMATTED_ELEMENTS)).toBe(true)
+		expect(IMPLIED_BARRIERS.head?.every((name) => METADATA_ELEMENTS.includes(name))).toBe(true)
 	})
 })

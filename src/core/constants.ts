@@ -55,6 +55,60 @@ export const RAW_ELEMENTS: readonly string[] = Object.freeze(['script', 'style']
 export const LITERAL_ELEMENTS: readonly string[] = Object.freeze(['textarea', 'title'])
 
 /**
+ * Lists the elements that drop one newline at the start of their first text - `listing`,
+ * `pre`, and `textarea`.
+ *
+ * @remarks
+ * The newline must follow the start tag directly, as a literal line feed or as a reference
+ * that decodes to one, so `<pre>\nx</pre>` holds `x` and `<pre>\n\nx</pre>` holds one line
+ * feed before `x`. The text's region starts after the dropped newline.
+ *
+ * @example
+ * ```ts
+ * import { PREFORMATTED_ELEMENTS, parseDocument } from '@orkestrel/html'
+ *
+ * PREFORMATTED_ELEMENTS.includes('pre') // true
+ * parseDocument('<pre>\nx</pre>').children[0] // { category: 'element', name: 'pre', attributes: [], children: [{ category: 'text', value: 'x' }] }
+ * ```
+ */
+export const PREFORMATTED_ELEMENTS: readonly string[] = Object.freeze([
+	'listing',
+	'pre',
+	'textarea',
+])
+
+/**
+ * Lists the start tags an open `head` element keeps as children - every other start tag,
+ * and every text run holding a character outside `HTML_WHITESPACE`, closes `head` first.
+ *
+ * @remarks
+ * A `head` start tag inside `head` keeps it open too. A text run's leading whitespace stays
+ * in `head` and the rest lands after it. The `head` row of `IMPLIED_BARRIERS` keeps `head`
+ * open beneath a `template` or a `noframes` element.
+ *
+ * @example
+ * ```ts
+ * import { METADATA_ELEMENTS, parseDocument, renderHTML } from '@orkestrel/html'
+ *
+ * METADATA_ELEMENTS.includes('title') // true
+ * renderHTML(parseDocument('<head><title>T</title><p>x')) // '<head><title>T</title></head><p>x</p>'
+ * ```
+ */
+export const METADATA_ELEMENTS: readonly string[] = Object.freeze([
+	'base',
+	'basefont',
+	'bgsound',
+	'link',
+	'meta',
+	'noframes',
+	'noscript',
+	'script',
+	'style',
+	'template',
+	'title',
+])
+
+/**
  * Lists the elements that carry document structure rather than inline content.
  *
  * @remarks
@@ -160,7 +214,10 @@ export const IMPLIED_CLOSERS: Readonly<Record<string, readonly string[]>> = Obje
  * WHATWG table-scope boundaries without departure. `html` is the one row member whose effect
  * departs: a conforming tree builder never re-stacks a nested `html` start tag, so `html`
  * never acts as a mid-tree barrier there, while this parser stacks it and so it does here.
- * Namespace integration points are omitted because this AST has no namespaces.
+ * Namespace integration points are omitted because this AST has no namespaces. The `head`
+ * row guards the `METADATA_ELEMENTS` close: a template's contents stay in `head` as in the
+ * WHATWG "in template" mode, and `noframes` keeps its body in `head` the way a browser's
+ * raw-text `noframes` does.
  */
 export const IMPLIED_BARRIERS: Readonly<Record<string, readonly string[]>> = Object.freeze({
 	p: Object.freeze(['applet', 'button', 'html', 'marquee', 'object', 'select', 'template']),
@@ -364,6 +421,7 @@ export const IMPLIED_BARRIERS: Readonly<Record<string, readonly string[]>> = Obj
 	thead: Object.freeze(['html', 'table', 'template']),
 	tbody: Object.freeze(['html', 'table', 'template']),
 	tfoot: Object.freeze(['html', 'table', 'template']),
+	head: Object.freeze(['noframes', 'template']),
 })
 
 /**

@@ -11,6 +11,8 @@ const attributesSmall = buildHTMLAttributeInput(96_000)
 const attributesLarge = buildHTMLAttributeInput(192_000)
 const mixedSmall = buildMixedHTMLInput(10_000)
 const mixedLarge = buildMixedHTMLInput(20_000)
+const quotedSmall = "<a '>'".repeat(6_000)
+const quotedLarge = "<a '>'".repeat(24_000)
 
 it('parseDocument — 15,000 repeated raw elements', async ({ bench }) => {
 	await bench('parseDocument — 15,000 repeated raw elements', {}, () => {
@@ -73,4 +75,18 @@ it('parseDocument — mixed pressure at 20,000 per family', async ({ bench }) =>
 		parseDocument(mixedLarge)
 	}).run()
 	expect(isHTMLDocument(parseDocument(mixedLarge))).toBe(true)
+})
+
+it('parseDocument — 6,000 quoted-`>` tags with no bare close', async ({ bench }) => {
+	await bench('parseDocument — 6,000 quoted-`>` tags with no bare close', {}, () => {
+		parseDocument(quotedSmall)
+	}).run()
+	expect(isHTMLDocument(parseDocument(quotedSmall))).toBe(true)
+})
+
+it('parseDocument — 24,000 quoted-`>` tags with no bare close', async ({ bench }) => {
+	await bench('parseDocument — 24,000 quoted-`>` tags with no bare close', {}, () => {
+		parseDocument(quotedLarge)
+	}).run()
+	expect(isHTMLDocument(parseDocument(quotedLarge))).toBe(true)
 })

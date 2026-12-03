@@ -387,10 +387,11 @@ await new GuideCommand({
 		})
 
 		it('scans one construct at a time and reports each exact end offset', () => {
-			const [normalized, offsets] = normalizeSource('A\r\n\u{1d54f}')
+			const [normalized, shifts] = normalizeSource('A\r\n\u{1d54f}')
 			expect(normalized).toBe('A\n\u{1d54f}')
-			expect(projectSpan(offsets, 2, 4)).toEqual({ start: 3, end: 5 })
-			expect(projectSpan([0, 1], 1, 2)).toBeUndefined()
+			expect(shifts).toEqual([1])
+			expect(projectSpan(shifts, 2, 4)).toEqual({ start: 3, end: 5 })
+			expect(normalizeSource('plain')).toEqual(['plain', []])
 
 			expect(parseStartTag('<html lang="en" data-bs-theme="light">', 0)).toEqual({
 				name: 'html',
@@ -614,11 +615,12 @@ await new GuideCommand({
 				// in the transcription it guards, because a retyped character would compare against
 				// itself and pass while documenting a different one: U+03A9 and U+2126 render
 				// identically.
-				"const [normalized, offsets] = normalizeSource('A\\r\\n\u{1d54f}')",
+				"const [normalized, shifts] = normalizeSource('A\\r\\n\u{1d54f}')",
 				"normalized // 'A\\n\u{1d54f}'",
 				"lowercaseASCII('HTML-\u{3a9}') // 'html-\u{3a9}' - Unicode is preserved",
-				'projectSpan(offsets, 2, 4) // { start: 3, end: 5 }',
-				'projectSpan([0, 1], 1, 2) // undefined - boundary 2 is uncovered',
+				'shifts // [1] - the newline at index 1 lost its carriage return',
+				'projectSpan(shifts, 2, 4) // { start: 3, end: 5 }',
+				"normalizeSource('plain') // ['plain', []] - no carriage return or U+0000, no copy",
 				"parseStartTag('<html lang=\"en\" data-bs-theme=\"light\">', 0)\n// { name: 'html', attributes: [{ name: 'lang', value: 'en' }, { name: 'data-bs-theme', value: 'light' }], slashed: false, next: 38 }",
 				"parseStartTag('<html data-note=\"unterminated>', 0) // undefined",
 				"scanTag('<IMG SRC=\"x.png\" alt=hi />', 0)\n// { name: 'img', attributes: [{ name: 'src', value: 'x.png' }, { name: 'alt', value: 'hi' }], final: false, next: 26 }",

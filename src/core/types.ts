@@ -180,15 +180,17 @@ export interface HTMLSpan {
 }
 
 /**
- * Carries a normalized HTML source beside the boundary map back to its original input.
+ * Carries a normalized HTML source beside the ascending normalized indices where a CRLF lost
+ * its carriage return.
  *
  * @remarks
- * Entry `index` of `offsets` is the original-input offset that normalized offset `index`
- * came from, so a normalized half-open region projects back through `projectSpan`. The
- * normalization the map accounts for is the parser's own: CRLF and a lone carriage return
- * become one newline, and `U+0000` becomes `U+FFFD`.
+ * Each entry of `shifts` is the normalized index of the newline a CRLF became, so a
+ * normalized boundary maps back to its original offset by adding the count of entries below
+ * it, which is what `projectSpan` does. The normalization is the parser's own: CRLF and a
+ * lone carriage return become one newline, and `U+0000` becomes `U+FFFD`. An input without
+ * CRLF has no entries.
  */
-export type HTMLSource = readonly [source: string, offsets: readonly number[]]
+export type HTMLSource = readonly [source: string, shifts: readonly number[]]
 
 /** Carries one decoded attribute value and its exclusive source boundary. */
 export type HTMLAttributeValue = readonly [value: string, next: number]

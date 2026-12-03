@@ -1,6 +1,9 @@
 import type { ElementNode } from '@src/core'
+import type { MatrixTime } from '@orkestrel/test'
+import { fileURLToPath } from 'node:url'
 import {
 	MAX_DEPTH,
+	PREFORMATTED_ELEMENTS,
 	isHTMLDocument,
 	parseDocument,
 	parseProvenance,
@@ -8,19 +11,47 @@ import {
 	walkNodes,
 } from '@src/core'
 import { attempt } from '@orkestrel/contract'
+import {
+	appendMatrixConflict,
+	collectMatrixOwed,
+	dropMatrixRow,
+	scanMatrix,
+	scanMatrixCases,
+	scanMatrixIdle,
+	scanMatrixSilent,
+	scanMatrixSpoken,
+	scanMatrixTransitions,
+	scanMatrixUnlisted,
+} from '@orkestrel/test'
+import { readMatrix } from '@orkestrel/test/server'
 import { describe, expect, it } from 'vitest'
 import {
+	PARSER_FEED_LEADS,
+	PARSER_HEAD_EVENTS,
+	PARSER_HEAD_STATES,
+	TEST_SEED,
 	auditCommentCorpus,
 	buildDeepHTMLInput,
+	buildHTMLAlphabetSources,
 	buildHTMLAttributeInput,
 	buildHTMLCommentEnumeration,
+	buildHTMLDifferentialSources,
+	buildHTMLImpliedSources,
 	buildHTMLRoundtripCorpus,
+	buildHTMLSanitizerCorpus,
 	buildMixedHTMLInput,
+	collectParserMatrixCases,
 	collectUnsafeCommentValues,
+	describeHTMLParse,
 	extractHTMLText,
 	hasAdjacentHTMLText,
+	isHTMLRecoveryTrigger,
 	measureHTMLDepth,
+	parseProvenanceOracle,
 } from '../../setup.js'
+import { HTML_MATRIX_DIRECTORY } from '../../setupServer.js'
+
+const PARSERS_MATRIX = readMatrix(fileURLToPath(HTML_MATRIX_DIRECTORY), 'parsers')
 
 describe('parseDocument recovery table', () => {
 	it('returns provenance without changing parseDocument bare-document callers', () => {
@@ -475,5 +506,281 @@ describe('parseDocument parse and guard soundness', () => {
 	it('retains text through mixed malformed close-tag soup', () => {
 		const source = '<a>one<b>two</a>three</b><custom>four'
 		expect(extractHTMLText(parseDocument(source))).toBe('onetwothreefour')
+	})
+})
+
+describe('parseProvenance differential against the bec4eac walk', () => {
+	it('equals the oracle over the roundtrip and sanitizer corpora outside the recovery filter', () => {
+		const sources = [
+			...buildHTMLDifferentialSources(),
+			...buildHTMLSanitizerCorpus().map((entry) => entry.source),
+		]
+		const compared = sources.filter((source) => !isHTMLRecoveryTrigger(source))
+		const mismatches = compared.filter(
+			(source) =>
+				describeHTMLParse(parseProvenance(source)) !==
+					describeHTMLParse(parseProvenanceOracle(source)) ||
+				JSON.stringify(parseDocument(source)) !== JSON.stringify(parseProvenanceOracle(source)[0]),
+		)
+		expect(compared.length).toBeGreaterThan(sources.length * 0.9)
+		expect(mismatches).toEqual([])
+	})
+
+	it(
+		'equals the oracle on every generated string over the tag alphabet',
+		{ timeout: 120_000 },
+		() => {
+			const sources = buildHTMLAlphabetSources('<a/\'"> =!-x', 5)
+			const mismatches = sources.filter(
+				(source) =>
+					!isHTMLRecoveryTrigger(source) &&
+					describeHTMLParse(parseProvenance(source)) !==
+						describeHTMLParse(parseProvenanceOracle(source)),
+			)
+			expect(sources).toHaveLength(177_155)
+			expect(mismatches).toEqual([])
+		},
+	)
+
+	it('closes the element the oracle closes on generated implied-close sequences', () => {
+		const sources = buildHTMLImpliedSources(4_000, TEST_SEED)
+		const mismatches = sources.filter(
+			(source) =>
+				!isHTMLRecoveryTrigger(source) &&
+				describeHTMLParse(parseProvenance(source)) !==
+					describeHTMLParse(parseProvenanceOracle(source)),
+		)
+		expect(mismatches).toEqual([])
+		expect(renderHTML(parseDocument('<li>a<p>b<li>c'))).toBe('<li>a<p>b</p></li><li>c</li>')
+	})
+
+	it('keeps scanning tags after a close tag whose name is not a letter', () => {
+		expect(parseDocument('</ ><a>x')).toEqual({
+			category: 'document',
+			children: [
+				{
+					category: 'element',
+					name: 'a',
+					attributes: [],
+					children: [{ category: 'text', value: 'x' }],
+				},
+			],
+		})
+		expect(describeHTMLParse(parseProvenance('</ ><a>x'))).toBe(
+			describeHTMLParse(parseProvenanceOracle('</ ><a>x')),
+		)
+	})
+
+	it('answers the quoted-`>` shape as the oracle does after the first failed tag scan', () => {
+		for (const unit of ["<a '>'", '<a ">"', "<b '>'x<i>", "<p '>'<br>"]) {
+			const source = unit.repeat(200)
+			expect(describeHTMLParse(parseProvenance(source))).toBe(
+				describeHTMLParse(parseProvenanceOracle(source)),
+			)
+		}
+	})
+})
+
+describe('parseDocument browser recoveries', () => {
+	it('ends a doctype at its first `>` as Chromium 2026-12-03 reads `PUBLIC "a>b"`', () => {
+		expect(parseDocument('<!doctype html PUBLIC "a>b"><img src=x onerror=alert(1)>')).toEqual({
+			category: 'document',
+			children: [
+				{ category: 'doctype', name: 'html', public: 'a' },
+				{ category: 'text', value: 'b">' },
+				{
+					category: 'element',
+					name: 'img',
+					attributes: [
+						{ name: 'src', value: 'x' },
+						{ name: 'onerror', value: 'alert(1)' },
+					],
+					children: [],
+				},
+			],
+		})
+		expect(parseDocument('<!DOCTYPE html PUBLIC "p" "s>t">tail').children).toEqual([
+			{ category: 'doctype', name: 'html', public: 'p', system: 's' },
+			{ category: 'text', value: 't">tail' },
+		])
+		expect(parseDocument('<!DOCTYPE html PUBLIC "a"b>c">tail').children[0]).toEqual({
+			category: 'doctype',
+			name: 'html',
+			public: 'a',
+		})
+	})
+
+	it('ends a raw body at `</script/` and keeps `</SCRİPT>` and a no-break space inside, as Chromium 2026-12-03 does', () => {
+		expect(parseDocument('<script>a</script/b>')).toEqual({
+			category: 'document',
+			children: [
+				{
+					category: 'element',
+					name: 'script',
+					attributes: [],
+					children: [{ category: 'text', value: 'a' }],
+				},
+			],
+		})
+		expect(parseDocument('<script>a</SCRİPT>b</script>c').children).toEqual([
+			{
+				category: 'element',
+				name: 'script',
+				attributes: [],
+				children: [{ category: 'text', value: 'a</SCRİPT>b' }],
+			},
+			{ category: 'text', value: 'c' },
+		])
+		expect(parseDocument('<script>a</script >b</script>c').children).toEqual([
+			{
+				category: 'element',
+				name: 'script',
+				attributes: [],
+				children: [{ category: 'text', value: 'a</script >b' }],
+			},
+			{ category: 'text', value: 'c' },
+		])
+		expect(parseDocument('<style>a</style/').children).toEqual([
+			{
+				category: 'element',
+				name: 'style',
+				attributes: [],
+				children: [{ category: 'text', value: 'a' }],
+			},
+		])
+		expect(parseDocument('<title>a</title/b>c').children).toEqual([
+			{
+				category: 'element',
+				name: 'title',
+				attributes: [],
+				children: [{ category: 'text', value: 'a' }],
+			},
+			{ category: 'text', value: 'c' },
+		])
+	})
+
+	it('closes head before body content and keeps whitespace and template content in it, as Chromium 2026-12-03 does', () => {
+		expect(renderHTML(parseDocument('<head><title>T</title><p>Body text</p>'))).toBe(
+			'<head><title>T</title></head><p>Body text</p>',
+		)
+		expect(renderHTML(parseDocument('<head> \n<title>T</title>\t</head>'))).toBe(
+			'<head> \n<title>T</title>\t</head>',
+		)
+		expect(renderHTML(parseDocument('<head><template><p>x</p></template></head>'))).toBe(
+			'<head><template><p>x</p></template></head>',
+		)
+		expect(renderHTML(parseDocument('<head> x'))).toBe('<head> </head>x')
+		expect(renderHTML(parseDocument('<head>&#32;x'))).toBe('<head> </head>x')
+		expect(renderHTML(parseDocument('<head>&nbsp;x'))).toBe('<head></head> x')
+		expect(renderHTML(parseDocument('<head><noscript>x'))).toBe(
+			'<head><noscript></noscript></head>x',
+		)
+		expect(renderHTML(parseDocument('<head><noframes>f</noframes><p>x'))).toBe(
+			'<head><noframes>f</noframes></head><p>x</p>',
+		)
+		const [document, spans] = parseProvenance('<head> x')
+		const head = document.children[0]
+		const text = document.children[1]
+		if (head?.category !== 'element' || text === undefined) throw new Error('expected head')
+		expect(spans.get(head)).toEqual({ start: 0, end: 7 })
+		expect(spans.get(head.children[0] ?? text)).toEqual({ start: 6, end: 7 })
+		expect(spans.get(text)).toEqual({ start: 7, end: 8 })
+	})
+
+	it('drops one newline after a preformatted start tag, as Chromium 2026-12-03 does', () => {
+		for (const name of ['pre', 'listing', 'textarea']) {
+			const single = parseDocument(`<${name}>\nx</${name}>`).children[0]
+			const double = parseDocument(`<${name}>\n\nx</${name}>`).children[0]
+			const reference = parseDocument(`<${name}>&#10;x</${name}>`).children[0]
+			expect(single?.category === 'element' ? single.children : []).toEqual([
+				{ category: 'text', value: 'x' },
+			])
+			expect(double?.category === 'element' ? double.children : []).toEqual([
+				{ category: 'text', value: '\nx' },
+			])
+			expect(reference?.category === 'element' ? reference.children : []).toEqual([
+				{ category: 'text', value: 'x' },
+			])
+		}
+		const [document, spans] = parseProvenance('<pre>\r\nx</pre>')
+		const pre = document.children[0]
+		const text = pre?.category === 'element' ? pre.children[0] : undefined
+		expect(text === undefined ? undefined : spans.get(text)).toEqual({ start: 7, end: 8 })
+		expect(renderHTML(parseDocument('<pre><b>\nx</b></pre>'))).toBe('<pre><b>\nx</b></pre>')
+		expect(renderHTML(parseDocument('<pre>&#13;x</pre>'))).toBe('<pre>\rx</pre>')
+	})
+})
+
+describe('parsers.md decision and transition matrix', () => {
+	it('passes structural, conflict, and owed scans', () => {
+		expect(PARSERS_MATRIX.findings).toEqual([])
+		expect(scanMatrix(PARSERS_MATRIX)).toEqual([])
+		expect(collectMatrixOwed([PARSERS_MATRIX])).toEqual([])
+	})
+
+	it('proves head-state completeness, determinism, and reachability from closed', () => {
+		const times: readonly MatrixTime[] = ['ruled', 'today']
+		for (const time of times) {
+			expect(
+				scanMatrixTransitions(PARSERS_MATRIX, {
+					states: PARSER_HEAD_STATES,
+					events: PARSER_HEAD_EVENTS,
+					initial: ['closed'],
+					guards: [{ scope: 'head' }],
+					time,
+				}),
+			).toEqual([])
+		}
+	})
+
+	it('covers every head state, head event, preformatted element, and lead', () => {
+		expect(scanMatrixUnlisted(PARSERS_MATRIX, 'from', PARSER_HEAD_STATES)).toEqual([])
+		expect(scanMatrixUnlisted(PARSERS_MATRIX, 'event', PARSER_HEAD_EVENTS)).toEqual([])
+		expect(scanMatrixUnlisted(PARSERS_MATRIX, 'element', PREFORMATTED_ELEMENTS)).toEqual([])
+		expect(scanMatrixUnlisted(PARSERS_MATRIX, 'lead', PARSER_FEED_LEADS)).toEqual([])
+	})
+
+	it('matches real parses with zero silent or idle rows', () => {
+		const cases = collectParserMatrixCases()
+		const subjects = cases.map((entry) => entry.subject)
+		const head = subjects.filter((subject) => subject.scope === 'head')
+		const feed = subjects.filter((subject) => subject.scope === 'feed')
+		expect(scanMatrixCases(PARSERS_MATRIX, cases, 'today')).toEqual([])
+		expect(scanMatrixCases(PARSERS_MATRIX, cases, 'ruled')).toEqual([])
+		expect(scanMatrixSilent(PARSERS_MATRIX, head, 'to', 'today')).toEqual([])
+		expect(scanMatrixSilent(PARSERS_MATRIX, head, 'placement', 'today')).toEqual([])
+		expect(scanMatrixSilent(PARSERS_MATRIX, feed, 'feed', 'today')).toEqual([])
+		expect(scanMatrixIdle(PARSERS_MATRIX, subjects, 'today')).toEqual([])
+		expect(scanMatrixIdle(PARSERS_MATRIX, subjects, 'ruled')).toEqual([])
+	})
+
+	it('grounds head, template, and newline rationale in checked columns', () => {
+		expect(
+			scanMatrixSpoken(PARSERS_MATRIX, [
+				[/\bhead\b/i, ['scope', 'from', 'event']],
+				[/template|noframes/i, ['from', 'event']],
+				[/newline/i, ['lead']],
+			]),
+		).toEqual([])
+	})
+
+	it('catches a dropped transition row and a planted conflicting outcome', () => {
+		const dropped = dropMatrixRow(PARSERS_MATRIX, 'parsers-8')
+		expect(
+			scanMatrixTransitions(dropped, {
+				states: PARSER_HEAD_STATES,
+				events: PARSER_HEAD_EVENTS,
+				initial: ['closed'],
+				guards: [{ scope: 'head' }],
+				time: 'ruled',
+			}).length,
+		).toBeGreaterThan(0)
+		expect(
+			scanMatrixCases(dropped, collectParserMatrixCases(), 'today').some(
+				(finding) => finding.rule === 'outcome',
+			),
+		).toBe(true)
+		const conflicted = appendMatrixConflict(PARSERS_MATRIX, 'parsers-15', 'feed', 'kept')
+		expect(scanMatrix(conflicted).length).toBeGreaterThan(0)
 	})
 })

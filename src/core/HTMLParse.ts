@@ -13,6 +13,8 @@ import {
 	IMPLIED_CLOSERS,
 	LITERAL_ELEMENTS,
 	MAX_DEPTH,
+	METADATA_ELEMENTS,
+	PREFORMATTED_ELEMENTS,
 	RAW_ELEMENTS,
 	VOID_ELEMENTS,
 } from './constants.js'
@@ -25,6 +27,7 @@ import {
 	projectSpan,
 	scanComment,
 	scanDoctype,
+	scanHTMLIndex,
 	scanRawText,
 	scanTag,
 } from './helpers.js'
@@ -34,7 +37,7 @@ import {
  */
 export class HTMLParse {
 	readonly #source: string
-	readonly #offsets: readonly number[]
+	readonly #shifts: readonly number[]
 	readonly #spans = new Map<HTMLNode, HTMLSpan>()
 	readonly #children: HTMLNode[] = []
 	readonly #siblings: HTMLNode[][] = [this.#children]
@@ -49,45 +52,47 @@ export class HTMLParse {
 	readonly #overflowPositions = new Map<string, number[]>()
 	readonly #result: HTMLParseResult
 	#index = 0
+	/**
+	 * Latches after `scanTag` fails at a `<` or `</` before an ASCII letter, because that
+	 * failure means no `>` outside a closed quote follows, and a quoted region never holds
+	 * `<`, so every later tag scan replays the same quoted regions to the end of input and
+	 * fails too.
+	 */
+	#exhausted = false
 
 	constructor(html: string) {
-		const [source, offsets] = normalizeSource(html)
+		const [source, shifts] = normalizeSource(html)
 		this.#source = source
-		this.#offsets = offsets
+		this.#shifts = shifts
 		this.#stack.push({ name: '', children: this.#children, start: 0 })
 		while (this.#index < this.#source.length) {
 			const tokenStart = this.#index
 			const parent = this.#stack[this.#stack.length - 1]
 			if (parent === undefined) break
-			if (this.#source[this.#index] !== '<') {
+			if (this.#source.charCodeAt(this.#index) !== 60) {
 				const next = this.#source.indexOf('<', this.#index)
-				const end = next < 0 ? this.#source.length : next
-				const value = decodeEntities(this.#source.slice(this.#index, end))
-				if (value.length > 0) {
-					const node: TextNode = { category: 'text', value }
-					parent.children.push(node)
-					const span = projectSpan(this.#offsets, this.#index, end)
-					if (span !== undefined) this.#spans.set(node, span)
-				}
-				this.#index = end
+				this.#text(next < 0 ? this.#source.length : next)
 				continue
 			}
 			if (this.#source.startsWith('<!--', this.#index)) {
 				const comment = scanComment(this.#source, this.#index)
 				if (comment !== undefined) {
 					parent.children.push(comment.node)
-					const span = projectSpan(this.#offsets, this.#index, comment.next)
-					if (span !== undefined) this.#spans.set(comment.node, span)
+					this.#spans.set(comment.node, projectSpan(this.#shifts, this.#index, comment.next))
 					this.#index = comment.next
 					continue
 				}
 			}
-			if (lowercaseASCII(this.#source.slice(this.#index, this.#index + 9)) === '<!doctype') {
+			const marker = this.#source.charCodeAt(this.#index + 1)
+			if (
+				marker === 33 &&
+				(this.#source.charCodeAt(this.#index + 2) | 32) === 100 &&
+				lowercaseASCII(this.#source.slice(this.#index, this.#index + 9)) === '<!doctype'
+			) {
 				const doctype = scanDoctype(this.#source, this.#index)
 				if (doctype !== undefined) {
 					parent.children.push(doctype.node)
-					const span = projectSpan(this.#offsets, this.#index, doctype.next)
-					if (span !== undefined) this.#spans.set(doctype.node, span)
+					this.#spans.set(doctype.node, projectSpan(this.#shifts, this.#index, doctype.next))
 					this.#index = doctype.next
 					continue
 				}
@@ -96,61 +101,38 @@ export class HTMLParse {
 					continue
 				}
 			}
-			if (
-				this.#source.startsWith('<!', this.#index) ||
-				this.#source.startsWith('<?', this.#index)
-			) {
+			if (marker === 33 || marker === 63) {
 				const comment = scanComment(this.#source, this.#index)
 				if (comment !== undefined) {
 					parent.children.push(comment.node)
-					const span = projectSpan(this.#offsets, this.#index, comment.next)
-					if (span !== undefined) this.#spans.set(comment.node, span)
+					this.#spans.set(comment.node, projectSpan(this.#shifts, this.#index, comment.next))
 					this.#index = comment.next
 					continue
 				}
 			}
-			const marker = this.#source[this.#index + 1]
-			const tagLike =
-				/[A-Za-z]/.test(marker ?? '') || marker === '/' || marker === '!' || marker === '?'
-			if (!tagLike) {
-				const node: TextNode = { category: 'text', value: '<' }
-				parent.children.push(node)
-				const span = projectSpan(this.#offsets, this.#index, this.#index + 1)
-				if (span !== undefined) this.#spans.set(node, span)
-				this.#index += 1
+			const named = (marker === 47 ? this.#source.charCodeAt(this.#index + 2) : marker) | 32
+			const letter = (marker | 32) >= 97 && (marker | 32) <= 122
+			if (!letter && marker !== 47) {
+				this.#text(this.#index + 1)
 				continue
 			}
-			const tag = scanTag(this.#source, this.#index)
+			const tag = this.#exhausted ? undefined : scanTag(this.#source, this.#index)
 			if (tag === undefined) {
+				if (named >= 97 && named <= 122) this.#exhausted = true
 				const end = this.#source.indexOf('>', this.#index + 1)
 				this.#index = end < 0 ? this.#source.length : end + 1
 				continue
 			}
 			this.#index = tag.next
 			if (tag.final && VOID_ELEMENTS.includes(tag.name)) continue
-			const [stackTarget, overflowTarget] = this.#target(tag)
-			while (this.#overflow.length > overflowTarget) {
-				const removed = this.#overflow.pop()
-				if (removed === undefined) continue
-				const positions = this.#overflowPositions.get(removed)
-				positions?.pop()
-				if (positions?.length === 0) this.#overflowPositions.delete(removed)
-			}
-			while (this.#stack.length > stackTarget) {
-				const removed = this.#stack.pop()
-				if (removed === undefined) continue
-				if (removed.element !== undefined) {
-					const end = tag.final && removed.name === tag.name ? tag.next : tokenStart
-					const span = projectSpan(this.#offsets, removed.start, end)
-					if (span !== undefined) this.#spans.set(removed.element, span)
-				}
-				const positions = this.#stackPositions.get(removed.name)
-				positions?.pop()
-				if (positions?.length === 0) this.#stackPositions.delete(removed.name)
-			}
+			const match = tag.final
+				? findOpenPosition(this.#stackPositions, this.#overflowPositions, tag.name)
+				: this.#implied(tag.name)
+			this.#close(match, tokenStart, tag.final ? tag : undefined)
 			if (tag.final) continue
 			const current = this.#stack[this.#stack.length - 1]
 			if (current === undefined) break
+			if (PREFORMATTED_ELEMENTS.includes(tag.name)) this.#index = this.#feed(this.#index)
 			if (RAW_ELEMENTS.includes(tag.name) || LITERAL_ELEMENTS.includes(tag.name)) {
 				const raw = scanRawText(
 					this.#source,
@@ -158,6 +140,7 @@ export class HTMLParse {
 					tag.name,
 					LITERAL_ELEMENTS.includes(tag.name),
 				)
+				this.#spans.set(raw.node, projectSpan(this.#shifts, raw.span.start, raw.span.end))
 				if (this.#stack.length <= MAX_DEPTH) {
 					const element: ElementNode = {
 						category: 'element',
@@ -166,14 +149,9 @@ export class HTMLParse {
 						children: [raw.node],
 					}
 					current.children.push(element)
-					const rawSpan = projectSpan(this.#offsets, raw.span.start, raw.span.end)
-					if (rawSpan !== undefined) this.#spans.set(raw.node, rawSpan)
-					const elementSpan = projectSpan(this.#offsets, tokenStart, raw.next)
-					if (elementSpan !== undefined) this.#spans.set(element, elementSpan)
+					this.#spans.set(element, projectSpan(this.#shifts, tokenStart, raw.next))
 				} else {
 					current.children.push(raw.node)
-					const rawSpan = projectSpan(this.#offsets, raw.span.start, raw.span.end)
-					if (rawSpan !== undefined) this.#spans.set(raw.node, rawSpan)
 				}
 				this.#index = raw.next
 				continue
@@ -187,8 +165,7 @@ export class HTMLParse {
 						children: [],
 					}
 					current.children.push(element)
-					const span = projectSpan(this.#offsets, tokenStart, tag.next)
-					if (span !== undefined) this.#spans.set(element, span)
+					this.#spans.set(element, projectSpan(this.#shifts, tokenStart, tag.next))
 				}
 				continue
 			}
@@ -222,14 +199,15 @@ export class HTMLParse {
 		while (this.#stack.length > 1) {
 			const removed = this.#stack.pop()
 			if (removed?.element !== undefined) {
-				const span = projectSpan(this.#offsets, removed.start, this.#source.length)
-				if (span !== undefined) this.#spans.set(removed.element, span)
+				this.#spans.set(
+					removed.element,
+					projectSpan(this.#shifts, removed.start, this.#source.length),
+				)
 			}
 		}
 		for (const siblings of this.#siblings) this.#coalesce(siblings)
 		const document: HTMLDocument = { category: 'document', children: this.#children }
-		const span = projectSpan(this.#offsets, 0, this.#source.length)
-		if (span !== undefined) this.#spans.set(document, span)
+		this.#spans.set(document, projectSpan(this.#shifts, 0, this.#source.length))
 		this.#result = [document, this.#spans]
 	}
 
@@ -237,63 +215,160 @@ export class HTMLParse {
 		return this.#result
 	}
 
-	#target(tag: HTMLTag): readonly [stack: number, overflow: number] {
-		const match = tag.final
-			? findOpenPosition(this.#stackPositions, this.#overflowPositions, tag.name)
-			: this.#implied(tag.name)
-		if (match === undefined) return [this.#stack.length, this.#overflow.length]
-		return match.overflow ? [this.#stack.length, match.position] : [match.position, 0]
+	#text(end: number): void {
+		const start = this.#index
+		this.#index = end
+		const value = decodeEntities(this.#source.slice(start, end))
+		if (value.length === 0) return
+		const open = this.#stackPositions.has('head') || this.#overflowPositions.has('head')
+		const head =
+			open &&
+			scanHTMLIndex(0, value.length, (index) => {
+				const code = value.charCodeAt(index)
+				return code === 32 || (code >= 9 && code <= 13 && code !== 11)
+			}) < value.length
+				? this.#implied('')
+				: undefined
+		if (head === undefined) {
+			this.#append(value, start, end)
+			return
+		}
+		const split = this.#blank(start, end)
+		if (split > start) this.#append(decodeEntities(this.#source.slice(start, split)), start, split)
+		this.#close(head, split, undefined)
+		this.#append(decodeEntities(this.#source.slice(split, end)), split, end)
+	}
+
+	#append(value: string, start: number, end: number): void {
+		const parent = this.#stack[this.#stack.length - 1]
+		if (parent === undefined) return
+		const node: TextNode = { category: 'text', value }
+		parent.children.push(node)
+		this.#spans.set(node, projectSpan(this.#shifts, start, end))
+	}
+
+	#blank(start: number, end: number): number {
+		let next = start
+		for (let index = start; index < end; index = next) {
+			const code = this.#source.charCodeAt(index)
+			const reference = this.#reference(index, end)
+			const decoded = reference > index ? decodeEntities(this.#source.slice(index, reference)) : ''
+			const blank = decoded.length === 1 ? decoded.charCodeAt(0) : code
+			if (!(blank === 32 || (blank >= 9 && blank <= 13 && blank !== 11))) return index
+			next = reference > index ? reference : index + 1
+		}
+		return end
+	}
+
+	#feed(index: number): number {
+		if (this.#source.charCodeAt(index) === 10) return index + 1
+		const reference = this.#reference(index, this.#source.length)
+		return reference > index && decodeEntities(this.#source.slice(index, reference)) === '\n'
+			? reference
+			: index
+	}
+
+	#reference(index: number, end: number): number {
+		if (this.#source.charCodeAt(index) !== 38) return index
+		const close = scanHTMLIndex(index + 1, end, (position) => {
+			const code = this.#source.charCodeAt(position)
+			const folded = code | 32
+			return code === 35 || (code >= 48 && code <= 57) || (folded >= 97 && folded <= 122)
+		})
+		return close < end && this.#source.charCodeAt(close) === 59 ? close + 1 : index
+	}
+
+	#close(match: HTMLOpenPosition | undefined, end: number, final: HTMLTag | undefined): void {
+		const stackTarget = match === undefined || match.overflow ? this.#stack.length : match.position
+		const overflowTarget =
+			match === undefined ? this.#overflow.length : match.overflow ? match.position : 0
+		while (this.#overflow.length > overflowTarget) {
+			const removed = this.#overflow.pop()
+			if (removed === undefined) continue
+			const positions = this.#overflowPositions.get(removed)
+			positions?.pop()
+			if (positions?.length === 0) this.#overflowPositions.delete(removed)
+		}
+		while (this.#stack.length > stackTarget) {
+			const removed = this.#stack.pop()
+			if (removed === undefined) continue
+			if (removed.element !== undefined) {
+				const close = final !== undefined && removed.name === final.name ? final.next : end
+				this.#spans.set(removed.element, projectSpan(this.#shifts, removed.start, close))
+			}
+			const positions = this.#stackPositions.get(removed.name)
+			positions?.pop()
+			if (positions?.length === 0) this.#stackPositions.delete(removed.name)
+		}
 	}
 
 	#implied(name: string): HTMLOpenPosition | undefined {
-		const candidates = Object.entries(IMPLIED_CLOSERS)
-			.flatMap(([open, closers]) => {
-				if (!closers.includes(name)) return []
-				const match = findOpenPosition(this.#stackPositions, this.#overflowPositions, open)
-				return match === undefined ? [] : [{ name: open, ...match }]
-			})
-			.sort(
-				(left, right) =>
-					projectDepth(right.overflow, right.position, this.#stack.length) -
-					projectDepth(left.overflow, left.position, this.#stack.length),
-			)
-		return candidates.reduce<HTMLOpenPosition | undefined>((previous, candidate) => {
-			const depth = projectDepth(candidate.overflow, candidate.position, this.#stack.length)
-			const barriers = Object.hasOwn(IMPLIED_BARRIERS, candidate.name)
-				? IMPLIED_BARRIERS[candidate.name]
-				: undefined
-			const blocked = barriers?.some((barrier) => {
+		let represented: HTMLOpenPosition | undefined = undefined
+		for (let position = this.#stack.length - 1; position > 0; position -= 1) {
+			const open = this.#stack[position]?.name ?? ''
+			if (!this.#closes(open, name) || this.#overflowPositions.has(open)) continue
+			const positions = this.#stackPositions.get(open)
+			if (positions?.[positions.length - 1] !== position) continue
+			if (!this.#blocked(open, position)) represented = { overflow: false, position }
+		}
+		if (represented !== undefined || this.#overflow.length === 0) return represented
+		const names = [...this.#overflowPositions.keys()]
+		let overflow: HTMLOpenPosition | undefined = undefined
+		for (let index = 0; index < names.length; index += 1) {
+			const open = names[index] ?? ''
+			const positions = this.#overflowPositions.get(open)
+			const position = positions?.[positions.length - 1]
+			if (position === undefined || !this.#closes(open, name)) continue
+			if (this.#blocked(open, this.#stack.length + position)) continue
+			if (overflow === undefined || position < overflow.position) {
+				overflow = { overflow: true, position }
+			}
+		}
+		return overflow
+	}
+
+	#closes(open: string, name: string): boolean {
+		if (open === 'head') return name !== 'head' && !METADATA_ELEMENTS.includes(name)
+		const closers = Object.hasOwn(IMPLIED_CLOSERS, open) ? IMPLIED_CLOSERS[open] : undefined
+		return closers?.includes(name) ?? false
+	}
+
+	#blocked(open: string, depth: number): boolean {
+		const barriers = Object.hasOwn(IMPLIED_BARRIERS, open) ? IMPLIED_BARRIERS[open] : undefined
+		return (
+			barriers?.some((barrier) => {
 				const match = findOpenPosition(this.#stackPositions, this.#overflowPositions, barrier)
 				return (
 					match !== undefined &&
 					projectDepth(match.overflow, match.position, this.#stack.length) > depth
 				)
-			})
-			return blocked ? previous : candidate
-		}, undefined)
+			}) ?? false
+		)
 	}
 
 	#coalesce(siblings: HTMLNode[]): void {
-		const starts = siblings.flatMap((sibling, index) =>
-			sibling.category === 'text' && siblings[index - 1]?.category === 'text' ? [] : [index],
+		const touching = siblings.some(
+			(sibling, index) => sibling.category === 'text' && siblings[index - 1]?.category === 'text',
 		)
-		const merged = starts.map((start, position): HTMLNode => {
-			const nodes = siblings.slice(start, starts[position + 1])
-			const first = nodes[0]
-			if (first === undefined) throw new Error('Missing parsed sibling')
-			if (first.category !== 'text') return first
-			const text = nodes.filter((node): node is TextNode => node.category === 'text')
-			const node: TextNode = { category: 'text', value: text.map((child) => child.value).join('') }
-			const last = text[text.length - 1]
-			const origin = this.#spans.get(first)?.start
-			const end = last === undefined ? undefined : this.#spans.get(last)?.end
-			if (origin !== undefined && end !== undefined) {
-				this.#spans.set(node, { start: origin, end })
+		if (!touching) return
+		const merged: HTMLNode[] = []
+		for (const sibling of siblings) {
+			const previous = merged[merged.length - 1]
+			if (sibling.category !== 'text' || previous?.category !== 'text') {
+				merged.push(sibling)
+				continue
 			}
-			for (const child of text) this.#spans.delete(child)
-			return node
+			const node: TextNode = { category: 'text', value: previous.value + sibling.value }
+			const start = this.#spans.get(previous)?.start
+			const end = this.#spans.get(sibling)?.end
+			this.#spans.delete(previous)
+			this.#spans.delete(sibling)
+			if (start !== undefined && end !== undefined) this.#spans.set(node, { start, end })
+			merged[merged.length - 1] = node
+		}
+		merged.forEach((node, index) => {
+			siblings[index] = node
 		})
-		for (const [index, node] of merged.entries()) siblings[index] = node
 		siblings.length = merged.length
 	}
 }
