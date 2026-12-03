@@ -10,3 +10,4 @@
 | 2026-12-03 | Reconciliation: every row ruled, ten lane splits settled, units U1 to U6 and factors set | Orchestrator, Claude Opus 5.5 | this plan |
 | 2026-12-03 | U6 instrument: stage probe, plans, and runner for the performance bar | builder, Claude Sonnet 5.5 | `tmp/probes/bar/`, this plan |
 | 2026-12-03 | U3: P3 spine, D4 depth prune, D11 one position per container | opus, Claude Opus 5.5, objective lane | c546f4c, 014d3aa |
+| 2026-12-03 | U1: P1 shifts, P2 scanners, D10 latch, D1, D3 `findRawClose`, Q4 head close, Q5 line feed | opus, Claude Opus 5.5, objective lane | 0b32a0f |
