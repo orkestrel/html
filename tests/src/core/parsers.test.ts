@@ -370,7 +370,7 @@ describe('parseDocument entities and declarations', () => {
 	})
 })
 
-describe('parseDocument hostile corpus totality', () => {
+describe('parseDocument malformed corpus totality', () => {
 	// Timeout basis for the sized parses that follow: each measured 25–137 ms across the
 	// scoped `test:src:core` runs on 2026-08-24, so 30 s is far past any loaded-host reading and
 	// catches a hang rather than grading the parse. The growth pairs these inputs came from live
@@ -449,7 +449,7 @@ describe('parseDocument hostile corpus totality', () => {
 		},
 	)
 
-	it('never emits adjacent text siblings across the hostile corpus', () => {
+	it('never emits adjacent text siblings across the malformed corpus', () => {
 		for (const source of cases) expect(hasAdjacentHTMLText(parseDocument(source))).toBe(false)
 	})
 

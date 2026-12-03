@@ -19,7 +19,7 @@ import {
 	recordOf,
 } from '@orkestrel/contract'
 import { HTML_WHITESPACE, MAX_DEPTH } from './constants.js'
-import { isVoidElement } from './helpers.js'
+import { matchesVoidElement } from './helpers.js'
 
 /**
  * Determines whether a code point may appear in an unambiguous HTML source token.
@@ -32,6 +32,14 @@ import { isVoidElement } from './helpers.js'
  * @param value - The value to inspect
  * @returns True if the value is a Unicode scalar outside HTML's control and noncharacter
  * parse-error ranges; false otherwise
+ *
+ * @example
+ * ```ts
+ * import { isHTMLCodePoint } from '@orkestrel/html'
+ *
+ * isHTMLCodePoint(0x41) // true
+ * isHTMLCodePoint(0x0b) // false - a vertical tab is a control outside HTML whitespace
+ * ```
  */
 export function isHTMLCodePoint(value: unknown): value is number {
 	if (!isInteger(value) || value < 0 || value > 0x10ffff) return false
@@ -51,6 +59,14 @@ export function isHTMLCodePoint(value: unknown): value is number {
  * @param value - The value to validate
  * @returns True if the value has exactly an attribute name and an optional string
  * value; false otherwise
+ *
+ * @example
+ * ```ts
+ * import { isHTMLAttribute } from '@orkestrel/html'
+ *
+ * isHTMLAttribute({ name: 'lang', value: 'en' }) // true
+ * isHTMLAttribute({ name: 'lang', value: 1 }) // false
+ * ```
  */
 export const isHTMLAttribute: Guard<HTMLAttribute> = recordOf({ name: isString, value: isString }, [
 	'value',
@@ -62,6 +78,14 @@ export const isHTMLAttribute: Guard<HTMLAttribute> = recordOf({ name: isString, 
  *
  * @param value - The value to validate
  * @returns True if the value is a text node; false otherwise
+ *
+ * @example
+ * ```ts
+ * import { isTextNode } from '@orkestrel/html'
+ *
+ * isTextNode({ category: 'text', value: 'Hello' }) // true
+ * isTextNode({ category: 'text', value: 'Hello', extra: true }) // false - the record is closed
+ * ```
  */
 export const isTextNode: Guard<TextNode> = recordOf({
 	category: literalOf('text'),
@@ -74,6 +98,14 @@ export const isTextNode: Guard<TextNode> = recordOf({
  *
  * @param value - The value to validate
  * @returns True if the value is a comment node; false otherwise
+ *
+ * @example
+ * ```ts
+ * import { isCommentNode } from '@orkestrel/html'
+ *
+ * isCommentNode({ category: 'comment', value: ' note ' }) // true
+ * isCommentNode({ category: 'text', value: ' note ' }) // false
+ * ```
  */
 export const isCommentNode: Guard<CommentNode> = recordOf({
 	category: literalOf('comment'),
@@ -86,6 +118,14 @@ export const isCommentNode: Guard<CommentNode> = recordOf({
  *
  * @param value - The value to validate
  * @returns True if the value is a doctype node; false otherwise
+ *
+ * @example
+ * ```ts
+ * import { isDoctypeNode } from '@orkestrel/html'
+ *
+ * isDoctypeNode({ category: 'doctype', name: 'html' }) // true
+ * isDoctypeNode({ category: 'doctype' }) // false - the name is required
+ * ```
  */
 export const isDoctypeNode: Guard<DoctypeNode> = recordOf(
 	{
@@ -152,7 +192,7 @@ export function isHTMLNode(value: unknown): value is HTMLNode {
 				!isString(entry.value.name) ||
 				!arrayOf(isHTMLAttribute)(entry.value.attributes) ||
 				!isArray(entry.value.children) ||
-				(isVoidElement(entry.value.name) && entry.value.children.length > 0)
+				(matchesVoidElement(entry.value.name) && entry.value.children.length > 0)
 			) {
 				return false
 			}
@@ -194,6 +234,14 @@ export function isHTMLDocument(value: unknown): value is HTMLDocument {
  *
  * @param value - The value to validate
  * @returns True if the value is an element with valid descendants; false otherwise
+ *
+ * @example
+ * ```ts
+ * import { createHTML, isElementNode } from '@orkestrel/html'
+ *
+ * createHTML('<p>One <b>two</b></p>').filter(isElementNode).map((element) => element.name)
+ * // ['p', 'b']
+ * ```
  */
 export function isElementNode(value: unknown): value is ElementNode {
 	return isHTMLNode(value) && value.category === 'element'

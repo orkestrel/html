@@ -16,7 +16,7 @@ recovery. Part of the `@orkestrel` line.
   rewriting, folding, streaming, sanitizing, and rendering are all operations over it.
 - **A real security floor.** `sanitize` removes unsafe subtrees whole, strips every handler and
   styling attribute, and decodes a URL before judging its scheme — whatever the options say.
-- **Bounded by design.** Every traversal and renderer is iterative and depth-capped, so hostile
+- **Bounded by design.** Every traversal and renderer is iterative and depth-capped, so malformed
   input degrades instead of exhausting the stack.
 
 ## Install
@@ -27,7 +27,7 @@ npm install @orkestrel/html
 
 ## Requirements
 
-- Node.js >= 22.12
+- Node.js >= 22.18
 - Ships ES and CommonJS builds with its own `.d.ts` types
 - One runtime dependency, `@orkestrel/contract`
 
@@ -63,7 +63,7 @@ parseStartTag('<html data-note="unterminated>', 0) // undefined
 an HTML element semantically self-closing.
 
 `renderText` is flat but structural: tabs preserve table cells, newlines preserve table rows and
-block boundaries, and whitespace beneath `pre` remains verbatim. Heading levels, link destinations,
+block boundaries, and whitespace beneath `pre`, `listing`, or `textarea` remains verbatim. Heading levels, link destinations,
 list markers and ordinals, nesting depth, and image `alt` attributes do not survive. Read the
 distilled AST, or serialize it with `renderHTML`, whenever those semantics are the point.
 
@@ -72,11 +72,13 @@ distilled AST, or serialize it with `renderHTML`, whenever those semantics are t
 - **AST fixpoint** — `parseDocument(renderHTML(document))` deep-equals a parser-produced `document`.
 - **Canonical idempotence** — `renderHTML(parseDocument(renderHTML(document)))` equals
   `renderHTML(document)`.
-- **Sanitize fixpoint** — sanitizing sanitized output changes nothing, directly or through a reparse.
+- **Sanitize fixpoint** — sanitizing sanitized output changes nothing. One reparse of its
+  serialization can move a block an unwrapped element exposed, and that reparse is a fixpoint of
+  both `sanitize` and the roundtrip.
 
 What roundtrips is the AST, not the input bytes: canonical output lowercases names, quotes values,
 canonicalizes character references, writes `<br/>` as `<br>`, and keeps dropped constructs dropped.
-A hand-built AST that breaks an invariant — a void element with children, a comment body that could
+A hand-built AST that violates an invariant — a void element with children, a comment body that could
 close itself — is rendered for safety instead of fidelity.
 
 ## Guide

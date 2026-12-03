@@ -20,10 +20,10 @@ import {
 	SAFE_URL_SCHEMES,
 	UNSAFE_ELEMENTS,
 	URL_ATTRIBUTES,
-	isEmptyElement,
 	isElementNode,
 	isHTMLDocument,
 	isTextNode,
+	matchesEmptyElement,
 	normalizeSource,
 	parseDocument,
 	renderHTML,
@@ -639,7 +639,7 @@ describe('HTML - sanitize floor', () => {
 		}
 	})
 
-	it('fails closed for every hostile sanitize allowlist field and iterator shape', () => {
+	it('fails closed for every throwing sanitize allowlist field and iterator shape', () => {
 		const page = new HTML(
 			'<script>drop</script><p onclick="x()">keep</p><a href="javascript:x">link</a>',
 		)
@@ -667,7 +667,7 @@ describe('HTML - sanitize floor', () => {
 		}
 	})
 
-	it('normalizes sanitize allowlists without consulting hostile has or size members', () => {
+	it('normalizes sanitize allowlists without consulting throwing has or size members', () => {
 		const page = new HTML(
 			'<script>drop</script><p onclick="x()">keep</p><a href="javascript:x">link</a>',
 		)
@@ -752,7 +752,7 @@ describe('HTML - sanitize floor', () => {
 		}
 	})
 
-	it('removes adversarial table-cell alignment spellings', () => {
+	it('removes malformed table-cell alignment spellings', () => {
 		const cases = [
 			{ name: 'justify', attribute: 'align="justify"' },
 			{ name: 'middle', attribute: 'align="middle"' },
@@ -868,7 +868,7 @@ describe('HTML - sanitize floor', () => {
 		expect(new HTML(parseDocument(rendered)).sanitize().document).toEqual(clean)
 	})
 
-	it('fails closed when a hostile children read interrupts sanitizing', () => {
+	it('fails closed when a throwing children read interrupts sanitizing', () => {
 		const script: ElementNode = {
 			category: 'element',
 			name: 'script',
@@ -1045,7 +1045,7 @@ describe('HTML - sanitize laws', () => {
 		expect(page.sanitize().document).toEqual(page.document)
 	})
 
-	it('stays total over a hostile deep and a cyclic adopted AST', () => {
+	it('stays total over an untrusted deep and a cyclic adopted AST', () => {
 		const deep = new HTML(buildDeepHTMLDocument(MAX_DEPTH + 200))
 		expect(() => deep.sanitize()).not.toThrow()
 		const children: HTMLNode[] = []
@@ -1119,7 +1119,7 @@ describe('HTML - sanitize laws', () => {
 	})
 })
 
-describe('HTML - adversarial sanitizer corpus', () => {
+describe('HTML - untrusted sanitizer corpus', () => {
 	it('removes every dangerous construct from both the AST and rendered HTML', () => {
 		for (const threat of buildHTMLSanitizerCorpus()) {
 			const clean = new HTML(threat.source).sanitize().document
@@ -1195,7 +1195,7 @@ describe('HTML - distill', () => {
 		expect(renderHTML(arrays)).toBe('<h1>Title</h1><p>Body</p>')
 	})
 
-	it('fails closed for every hostile distill allowlist field and iterator shape', () => {
+	it('fails closed for every throwing distill allowlist field and iterator shape', () => {
 		const page = new HTML(
 			'<nav>noise</nav><main><script>drop</script><p onclick="x()">keep</p></main>',
 		)
@@ -1222,7 +1222,7 @@ describe('HTML - distill', () => {
 		}
 	})
 
-	it('normalizes distill allowlists without consulting hostile has or size members', () => {
+	it('normalizes distill allowlists without consulting throwing has or size members', () => {
 		const page = new HTML(
 			'<nav>noise</nav><main><script>drop</script><p onclick="x()">keep</p></main>',
 		)
@@ -1321,7 +1321,7 @@ describe('HTML - distill', () => {
 				node.category === 'element' && node.name === 'p' && node.children.length === 0,
 		)
 		if (empty === undefined) throw new Error('expected empty paragraph')
-		expect(isEmptyElement(empty)).toBe(true)
+		expect(matchesEmptyElement(empty)).toBe(true)
 		expect(renderHTML(page.distill().document)).toBe('<p>x</p><br><img alt="a">')
 	})
 
@@ -1358,7 +1358,7 @@ describe('HTML - distill', () => {
 		expect(isHTMLDocument(distilled.document)).toBe(true)
 	})
 
-	it('stays total over a hostile deep AST', () => {
+	it('stays total over an untrusted deep AST', () => {
 		expect(() => new HTML(buildDeepHTMLDocument(MAX_DEPTH + 200)).distill()).not.toThrow()
 	})
 

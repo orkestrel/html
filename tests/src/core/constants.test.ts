@@ -22,10 +22,10 @@ import {
 	URL_ATTRIBUTES,
 	VOID_ELEMENTS,
 	decodeEntities,
-	isBlockElement,
-	isLiteralElement,
-	isRawElement,
-	isVoidElement,
+	matchesBlockElement,
+	matchesLiteralElement,
+	matchesRawElement,
+	matchesVoidElement,
 	parseDocument,
 	renderHTML,
 } from '@src/core'
@@ -182,14 +182,14 @@ describe('behavioral collection invariants', () => {
 			for (const barriers of Object.values(IMPLIED_BARRIERS)) {
 				expect(Object.isFrozen(barriers)).toBe(true)
 			}
-			expect(isVoidElement('area')).toBe(true)
-			expect(isVoidElement('p')).toBe(false)
-			expect(isRawElement('script')).toBe(true)
-			expect(isRawElement('p')).toBe(false)
-			expect(isLiteralElement('title')).toBe(true)
-			expect(isLiteralElement('p')).toBe(false)
-			expect(isBlockElement('p')).toBe(true)
-			expect(isBlockElement('span')).toBe(false)
+			expect(matchesVoidElement('area')).toBe(true)
+			expect(matchesVoidElement('p')).toBe(false)
+			expect(matchesRawElement('script')).toBe(true)
+			expect(matchesRawElement('p')).toBe(false)
+			expect(matchesLiteralElement('title')).toBe(true)
+			expect(matchesLiteralElement('p')).toBe(false)
+			expect(matchesBlockElement('p')).toBe(true)
+			expect(matchesBlockElement('span')).toBe(false)
 			expect(renderHTML(parseDocument('<p>one<div>two</div>'))).toBe('<p>one</p><div>two</div>')
 			expect(renderHTML(parseDocument('<ul><li>one<li>two</ul>'))).toBe(
 				'<ul><li>one</li><li>two</li></ul>',

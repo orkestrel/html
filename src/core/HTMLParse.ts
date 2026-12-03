@@ -34,6 +34,19 @@ import {
 
 /**
  * Owns one document parse and projects its finished tree and provenance.
+ *
+ * @remarks
+ * The constructor runs the whole walk `parseProvenance` describes, so the result is ready
+ * when it returns and no input throws.
+ *
+ * @example
+ * ```ts
+ * import { HTMLParse } from '@orkestrel/html'
+ *
+ * const [document, spans] = new HTMLParse('<p>Hi</p>').result
+ * document.children.length // 1
+ * spans.get(document) // { start: 0, end: 9 }
+ * ```
  */
 export class HTMLParse {
 	readonly #source: string
@@ -52,12 +65,7 @@ export class HTMLParse {
 	readonly #overflowPositions = new Map<string, number[]>()
 	readonly #result: HTMLParseResult
 	#index = 0
-	/**
-	 * Latches after `scanTag` fails at a `<` or `</` before an ASCII letter, because that
-	 * failure means no `>` outside a closed quote follows, and a quoted region never holds
-	 * `<`, so every later tag scan replays the same quoted regions to the end of input and
-	 * fails too.
-	 */
+	// Latches after a tag scan before a letter fails, because no later `>` then sits outside a closed quote.
 	#exhausted = false
 
 	constructor(html: string) {
@@ -211,6 +219,7 @@ export class HTMLParse {
 		this.#result = [document, this.#spans]
 	}
 
+	/** Exposes the parsed document and its original-input node regions. */
 	get result(): HTMLParseResult {
 		return this.#result
 	}

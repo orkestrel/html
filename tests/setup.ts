@@ -25,7 +25,6 @@ import type {
 import type { MatrixCase } from '@orkestrel/test'
 import { attempt, isFiniteNumber, isInteger, seededRandom } from '@orkestrel/contract'
 import {
-	attributeOf,
 	BLOCK_ELEMENTS,
 	BOILERPLATE_ELEMENTS,
 	collapseText,
@@ -34,13 +33,14 @@ import {
 	encodeAttribute,
 	encodeText,
 	extractRegion,
+	findAttribute,
 	findOpenPosition,
 	HTML_WHITESPACE,
 	IMPLIED_BARRIERS,
 	IMPLIED_CLOSERS,
-	isEmptyElement,
 	isHTMLCodePoint,
 	LITERAL_ELEMENTS,
+	matchesEmptyElement,
 	MAX_DEPTH,
 	mergeText,
 	NAMED_ENTITIES,
@@ -2010,8 +2010,8 @@ export function distillBaselineHTML(
 			}
 			if (node.category !== 'element') return [node]
 			if (boilerplate.has(node.name.toLowerCase())) return []
-			if (attributeOf(node, 'hidden') !== undefined) return []
-			if (attributeOf(node, 'aria-hidden')?.trim().toLowerCase() === 'true') return []
+			if (findAttribute(node, 'hidden') !== undefined) return []
+			if (findAttribute(node, 'aria-hidden')?.trim().toLowerCase() === 'true') return []
 			return [
 				{
 					category: 'element',
@@ -2051,7 +2051,7 @@ export function distillBaselineHTML(
 				attributes: base === undefined ? node.attributes : resolveAttributes(node, base),
 				children: childless ? [] : content,
 			}
-			if (!childless && isEmptyElement(kept)) return []
+			if (!childless && matchesEmptyElement(kept)) return []
 			const only = content[0]
 			return content.length === 1 &&
 				node.attributes.length === 0 &&

@@ -13,7 +13,6 @@ import {
 	REGION_ELEMENTS,
 	SAFE_ATTRIBUTES,
 	SAFE_URL_SCHEMES,
-	attributeOf,
 	collapseSpace,
 	collapseText,
 	createHTML,
@@ -21,17 +20,18 @@ import {
 	encodeAttribute,
 	encodeText,
 	extractRegion,
+	findAttribute,
 	findOpenPosition,
 	findRawClose,
 	foldNode,
-	isBlockElement,
-	isEmptyElement,
 	isHTMLDocument,
-	isLiteralElement,
-	isRawElement,
-	isSafeURL,
-	isVoidElement,
 	lowercaseASCII,
+	matchesBlockElement,
+	matchesEmptyElement,
+	matchesLiteralElement,
+	matchesRawElement,
+	matchesSafeURL,
+	matchesVoidElement,
 	mergeText,
 	normalizeSource,
 	parseDocument,
@@ -323,7 +323,7 @@ describe('HTML escaping and URL helpers', () => {
 		expect(encodeAttribute('&"<>\'')).toBe("&amp;&quot;<>'")
 	})
 
-	it('sanitizes adversarial URL forms after entity and control decoding', () => {
+	it('sanitizes untrusted URL forms after entity and control decoding', () => {
 		const schemes = new Set(['http', 'https', 'mailto'])
 		const rejected = [
 			'javascript:alert(1)',
@@ -402,7 +402,7 @@ describe('HTML escaping and URL helpers', () => {
 			'custom:value',
 		]
 		for (const value of values) {
-			expect(isSafeURL(value, schemes)).toBe(sanitizeURL(value, schemes) !== '')
+			expect(matchesSafeURL(value, schemes)).toBe(sanitizeURL(value, schemes) !== '')
 		}
 	})
 
@@ -423,9 +423,9 @@ describe('HTML escaping and URL helpers', () => {
 			attributes: [{ name: 'DISABLED' }, { name: 'title', value: '' }],
 			children: [],
 		}
-		expect(attributeOf(element, 'disabled')).toBe('')
-		expect(attributeOf(element, 'TITLE')).toBe('')
-		expect(attributeOf(element, 'missing')).toBeUndefined()
+		expect(findAttribute(element, 'disabled')).toBe('')
+		expect(findAttribute(element, 'TITLE')).toBe('')
+		expect(findAttribute(element, 'missing')).toBeUndefined()
 	})
 
 	it('collapses inter-word whitespace and trims edges', () => {
@@ -435,14 +435,14 @@ describe('HTML escaping and URL helpers', () => {
 
 describe('element and URL predicates', () => {
 	it('classifies void, raw, literal, and block names case-insensitively', () => {
-		expect(isVoidElement('BR')).toBe(true)
-		expect(isVoidElement('div')).toBe(false)
-		expect(isRawElement('SCRIPT')).toBe(true)
-		expect(isRawElement('title')).toBe(false)
-		expect(isLiteralElement('TEXTAREA')).toBe(true)
-		expect(isLiteralElement('style')).toBe(false)
-		expect(isBlockElement('ARTICLE')).toBe(true)
-		expect(isBlockElement('span')).toBe(false)
+		expect(matchesVoidElement('BR')).toBe(true)
+		expect(matchesVoidElement('div')).toBe(false)
+		expect(matchesRawElement('SCRIPT')).toBe(true)
+		expect(matchesRawElement('title')).toBe(false)
+		expect(matchesLiteralElement('TEXTAREA')).toBe(true)
+		expect(matchesLiteralElement('style')).toBe(false)
+		expect(matchesBlockElement('ARTICLE')).toBe(true)
+		expect(matchesBlockElement('span')).toBe(false)
 	})
 
 	it('recognizes an element with no children', () => {
@@ -453,32 +453,32 @@ describe('element and URL predicates', () => {
 			children: [],
 		}
 		const child: HTMLNode = { category: 'text', value: '' }
-		expect(isEmptyElement(empty)).toBe(true)
-		expect(isEmptyElement({ ...empty, children: [child] })).toBe(false)
+		expect(matchesEmptyElement(empty)).toBe(true)
+		expect(matchesEmptyElement({ ...empty, children: [child] })).toBe(false)
 	})
 
 	it('recognizes relative and allowed URLs and rejects the hard floor', () => {
-		expect(isSafeURL('/guide?q=1')).toBe(true)
-		expect(isSafeURL('https://example.com')).toBe(true)
-		expect(isSafeURL('MAILTO:a@example.com')).toBe(true)
-		expect(isSafeURL('javascript:alert(1)')).toBe(false)
-		expect(isSafeURL('java\nscript:alert(1)')).toBe(false)
-		expect(isSafeURL('data:text/html,x')).toBe(false)
-		expect(isSafeURL('//example.com')).toBe(false)
-		expect(isSafeURL('\\\\example.com')).toBe(false)
-		expect(isSafeURL('')).toBe(false)
+		expect(matchesSafeURL('/guide?q=1')).toBe(true)
+		expect(matchesSafeURL('https://example.com')).toBe(true)
+		expect(matchesSafeURL('MAILTO:a@example.com')).toBe(true)
+		expect(matchesSafeURL('javascript:alert(1)')).toBe(false)
+		expect(matchesSafeURL('java\nscript:alert(1)')).toBe(false)
+		expect(matchesSafeURL('data:text/html,x')).toBe(false)
+		expect(matchesSafeURL('//example.com')).toBe(false)
+		expect(matchesSafeURL('\\\\example.com')).toBe(false)
+		expect(matchesSafeURL('')).toBe(false)
 	})
 
 	it('applies a caller scheme set without lowering the dangerous-scheme floor', () => {
 		const schemes = new Set(['custom', 'javascript'])
-		expect(isSafeURL('custom:value', schemes)).toBe(true)
-		expect(isSafeURL('https://example.com', schemes)).toBe(false)
-		expect(isSafeURL('javascript:value', schemes)).toBe(false)
+		expect(matchesSafeURL('custom:value', schemes)).toBe(true)
+		expect(matchesSafeURL('https://example.com', schemes)).toBe(false)
+		expect(matchesSafeURL('javascript:value', schemes)).toBe(false)
 	})
 })
 
 describe('scanning pieces', () => {
-	it('`scanAttributes` parses quoted, unquoted, minimized, duplicate, and hostile names', () => {
+	it('`scanAttributes` parses quoted, unquoted, minimized, duplicate, and malformed names', () => {
 		expect(
 			scanAttributes(' ID="first" id=second disabled empty="" title=\'a &amp; b\' __proto__=safe'),
 		).toEqual([

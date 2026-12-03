@@ -26,10 +26,10 @@ import {
 	VOID_ELEMENTS,
 } from './constants.js'
 import {
-	attributeOf,
 	extractRegion,
+	findAttribute,
 	foldNode,
-	isEmptyElement,
+	matchesEmptyElement,
 	mergeText,
 	pruneDocument,
 	resolveAttributes,
@@ -436,8 +436,8 @@ export class HTML implements HTMLInterface {
 		}
 		if (node.category !== 'element') return [node]
 		if (boilerplate.has(node.name.toLowerCase())) return []
-		if (attributeOf(node, 'hidden') !== undefined) return []
-		if (attributeOf(node, 'aria-hidden')?.trim().toLowerCase() === 'true') return []
+		if (findAttribute(node, 'hidden') !== undefined) return []
+		if (findAttribute(node, 'aria-hidden')?.trim().toLowerCase() === 'true') return []
 		return [
 			{
 				category: 'element',
@@ -473,7 +473,7 @@ export class HTML implements HTMLInterface {
 			attributes: base === undefined ? node.attributes : this.#resolveContentURLs(node, base),
 			children: content,
 		}
-		if (!childless && isEmptyElement(kept) && !TABLE_CELL_ELEMENTS.includes(name)) return []
+		if (!childless && matchesEmptyElement(kept) && !TABLE_CELL_ELEMENTS.includes(name)) return []
 		const only = content[0]
 		if (
 			content.length === 1 &&

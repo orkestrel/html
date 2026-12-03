@@ -1,17 +1,3 @@
-// HTML AST
-//
-// A {@link HTMLInterface} parses HTML - a whole page or a bare fragment, which are the
-// same shape here - into a typed AST: a discriminated union of plain readonly node
-// values keyed by their `category`, the axis that varies (AGENTS design law: never
-// `kind` / `type`). There is exactly one root, the {@link HTMLDocument}, and nothing is
-// implied or inserted that the source did not write: no synthesized `html` / `head` /
-// `body`, and a `<!DOCTYPE html>` is an ordinary {@link DoctypeNode} child in source
-// order. Document parsing is total - every input produces a document, so there are no
-// parse options, no issue list, and no errors; `parseStartTag` is the separate fail-closed
-// source boundary. Every node is data with no behavior: the interface owns the
-// traversal, rewrite, fold, sanitize, and distill operations over it, and each renderer
-// is a downstream projection from the AST to a string.
-
 /**
  * Represents one attribute of an {@link ElementNode} - its `name` and, when the source wrote one,
  * its `value`.
@@ -23,6 +9,14 @@
  * for an explicitly empty one (`<input disabled="">`). Absence is `undefined` - there is
  * no sentinel value and no separate "minimized" flag, so a malformed or unterminated
  * attribute recovers to an absent value rather than to invented text.
+ *
+ * @example
+ * ```ts
+ * import type { HTMLAttribute } from '@orkestrel/html'
+ *
+ * const disabled: HTMLAttribute = { name: 'disabled' } // <input disabled>
+ * const empty: HTMLAttribute = { name: 'disabled', value: '' } // <input disabled="">
+ * ```
  */
 export interface HTMLAttribute {
 	/** Holds the attribute's ASCII-lowercased name. */
@@ -41,6 +35,15 @@ export interface HTMLAttribute {
  * named HTML element is semantically self-closing. The package deliberately retains its narrow
  * ASCII tag-name grammar. Malformed, ambiguous, duplicated, or incomplete source produces
  * no value through `parseStartTag`.
+ *
+ * @example
+ * ```ts
+ * import type { HTMLStartTag } from '@orkestrel/html'
+ * import { parseStartTag } from '@orkestrel/html'
+ *
+ * const tag: HTMLStartTag | undefined = parseStartTag('<br/>', 0)
+ * tag // { name: 'br', attributes: [], slashed: true, next: 5 }
+ * ```
  */
 export interface HTMLStartTag {
 	/** Holds the tag's ASCII-lowercased name. */
@@ -59,6 +62,15 @@ export interface HTMLStartTag {
  * @remarks
  * A recovered start tag keeps the `next` boundary recovery chose rather than an exact one,
  * and a close tag carries no attributes.
+ *
+ * @example
+ * ```ts
+ * import type { HTMLTag } from '@orkestrel/html'
+ * import { scanTag } from '@orkestrel/html'
+ *
+ * const tag: HTMLTag | undefined = scanTag('</P>', 0)
+ * tag // { name: 'p', attributes: [], final: true, next: 4 }
+ * ```
  */
 export interface HTMLTag {
 	/** Holds the tag's ASCII-lowercased name. */
@@ -81,6 +93,18 @@ export interface HTMLTag {
  * second fact can drift from the first. A raw-text element (`script`, `style`) holds
  * exactly one {@link TextNode} carrying its verbatim, undecoded body; a literal-text
  * element (`title`, `textarea`) holds one entity-decoded {@link TextNode}.
+ *
+ * @example
+ * ```ts
+ * import type { ElementNode } from '@orkestrel/html'
+ *
+ * const link: ElementNode = {
+ *   category: 'element',
+ *   name: 'a',
+ *   attributes: [{ name: 'href', value: '/guide' }],
+ *   children: [{ category: 'text', value: 'Guide' }],
+ * }
+ * ```
  */
 export interface ElementNode {
 	readonly category: 'element'
@@ -102,6 +126,13 @@ export interface ElementNode {
  * Numeric and semicolon-terminated WHATWG named character references are resolved on the
  * way in, and an unknown named reference stays literal. The renderer re-encodes `&`, `<`,
  * and `>` on the way out, so what roundtrips is the text rather than its source spelling.
+ *
+ * @example
+ * ```ts
+ * import type { TextNode } from '@orkestrel/html'
+ *
+ * const text: TextNode = { category: 'text', value: 'Fish & Chips' } // from 'Fish &amp; Chips'
+ * ```
  */
 export interface TextNode {
 	readonly category: 'text'
@@ -121,6 +152,13 @@ export interface TextNode {
  *
  * A bogus comment (`<?…>`, a non-doctype `<!…>`, or a CDATA section) recovers to this same
  * node, which is why the AST needs no processing instruction or CDATA category of its own.
+ *
+ * @example
+ * ```ts
+ * import type { CommentNode } from '@orkestrel/html'
+ *
+ * const note: CommentNode = { category: 'comment', value: ' reviewed ' } // <!-- reviewed -->
+ * ```
  */
 export interface CommentNode {
 	readonly category: 'comment'
@@ -135,8 +173,15 @@ export interface CommentNode {
  * `name` is the declared root name (`html`). `public` and `system` are the external
  * identifiers of a legacy declaration, absent when the source omitted them; they keep
  * the vocabulary of the SGML declaration they come from rather than renaming it. A
- * doctype is an ordinary child in source order, and it survives sanitizing: it carries
- * structure, not risk.
+ * doctype is an ordinary child in source order, and sanitizing keeps it in the form the
+ * renderer writes, or drops it when the renderer refuses it: it carries structure, not risk.
+ *
+ * @example
+ * ```ts
+ * import type { DoctypeNode } from '@orkestrel/html'
+ *
+ * const doctype: DoctypeNode = { category: 'doctype', name: 'html' } // <!DOCTYPE html>
+ * ```
  */
 export interface DoctypeNode {
 	readonly category: 'doctype'
@@ -151,6 +196,16 @@ export interface DoctypeNode {
 /**
  * Represents the root of a parsed AST - the ordered children of the whole input, whether that
  * input was a full page or one fragment. The value {@link HTMLInterface.document} holds.
+ *
+ * @example
+ * ```ts
+ * import type { HTMLDocument } from '@orkestrel/html'
+ *
+ * const fragment: HTMLDocument = {
+ *   category: 'document',
+ *   children: [{ category: 'text', value: 'Hello' }],
+ * }
+ * ```
  */
 export interface HTMLDocument {
 	readonly category: 'document'
@@ -162,6 +217,15 @@ export interface HTMLDocument {
  * Represents any node in an HTML AST - the {@link HTMLDocument} root or one of its descendants. The
  * exhaustive set every guard, traversal, fold table, and renderer covers, discriminated
  * by `category`.
+ *
+ * @example
+ * ```ts
+ * import type { HTMLNode } from '@orkestrel/html'
+ *
+ * const label = (node: HTMLNode): string =>
+ *   node.category === 'element' ? node.name : node.category
+ * label({ category: 'text', value: 'x' }) // 'text'
+ * ```
  */
 export type HTMLNode = HTMLDocument | ElementNode | TextNode | CommentNode | DoctypeNode
 
@@ -171,6 +235,14 @@ export type HTMLNode = HTMLDocument | ElementNode | TextNode | CommentNode | Doc
  * @remarks
  * `start` is inclusive and `end` is exclusive. The coordinates address the string before
  * parser normalization changes CRLF, carriage returns, or null characters.
+ *
+ * @example
+ * ```ts
+ * import type { HTMLSpan } from '@orkestrel/html'
+ *
+ * const span: HTMLSpan = { start: 3, end: 8 }
+ * '<p>Hello</p>'.slice(span.start, span.end) // 'Hello'
+ * ```
  */
 export interface HTMLSpan {
 	/** Holds the inclusive original-input offset. */
@@ -189,13 +261,47 @@ export interface HTMLSpan {
  * it, which is what `projectSpan` does. The normalization is the parser's own: CRLF and a
  * lone carriage return become one newline, and `U+0000` becomes `U+FFFD`. An input without
  * CRLF has no entries.
+ *
+ * @example
+ * ```ts
+ * import type { HTMLSource } from '@orkestrel/html'
+ * import { normalizeSource } from '@orkestrel/html'
+ *
+ * const [source, shifts]: HTMLSource = normalizeSource('a\r\nb')
+ * source // 'a\nb'
+ * shifts // [1]
+ * ```
  */
 export type HTMLSource = readonly [source: string, shifts: readonly number[]]
 
-/** Carries one decoded attribute value and its exclusive source boundary. */
+/**
+ * Carries one decoded attribute value and its exclusive source boundary.
+ *
+ * @example
+ * ```ts
+ * import type { HTMLAttributeValue } from '@orkestrel/html'
+ * import { scanHTMLAttributeValue } from '@orkestrel/html'
+ *
+ * const scanned: HTMLAttributeValue | undefined = scanHTMLAttributeValue('"a&amp;b">', 0)
+ * scanned // ['a&b', 9]
+ * ```
+ */
 export type HTMLAttributeValue = readonly [value: string, next: number]
 
-/** Carries one derived node and its recorded source identity. */
+/**
+ * Carries one derived node and its recorded source identity.
+ *
+ * @example
+ * ```ts
+ * import type { HTMLNode, HTMLOrigin } from '@orkestrel/html'
+ * import { resolveDerivations } from '@orkestrel/html'
+ *
+ * const source: HTMLNode = { category: 'text', value: 'draft' }
+ * const derived: HTMLNode = { category: 'text', value: 'final' }
+ * const origin: HTMLOrigin = [derived, source]
+ * resolveDerivations([origin]).get(derived) === source // true
+ * ```
+ */
 export type HTMLOrigin = readonly [node: HTMLNode, source: HTMLNode | undefined]
 
 /**
@@ -206,6 +312,15 @@ export type HTMLOrigin = readonly [node: HTMLNode, source: HTMLNode | undefined]
  * `position` indexes the stack `overflow` names, so the fields are read together;
  * `projectDepth` is what puts them on the single scale the represented and depth-overflow
  * stacks compare on.
+ *
+ * @example
+ * ```ts
+ * import type { HTMLOpenPosition } from '@orkestrel/html'
+ * import { findOpenPosition } from '@orkestrel/html'
+ *
+ * const open: HTMLOpenPosition | undefined = findOpenPosition(new Map([['li', [2]]]), new Map(), 'li')
+ * open // { overflow: false, position: 2 }
+ * ```
  */
 export interface HTMLOpenPosition {
 	/** Indicates whether the depth-overflow stack recorded the occurrence. */
@@ -221,6 +336,15 @@ export interface HTMLOpenPosition {
  * `next` is the first offset after the construct the scanner consumed, so a caller resumes
  * there without recomputing the boundary. `TNode` is constrained to {@link HTMLNode}, so a
  * scan result can only carry a node this AST defines.
+ *
+ * @example
+ * ```ts
+ * import type { CommentNode, HTMLScan } from '@orkestrel/html'
+ * import { scanComment } from '@orkestrel/html'
+ *
+ * const scan: HTMLScan<CommentNode> | undefined = scanComment('<!-- note -->rest', 0)
+ * scan?.next // 13
+ * ```
  */
 export interface HTMLScan<TNode extends HTMLNode> {
 	/** Holds the scanned node. */
@@ -234,6 +358,15 @@ export interface HTMLScan<TNode extends HTMLNode> {
  *
  * @remarks
  * The map is operation-owned. Nodes without one source have no entry.
+ *
+ * @example
+ * ```ts
+ * import type { HTMLParseResult } from '@orkestrel/html'
+ * import { parseProvenance } from '@orkestrel/html'
+ *
+ * const [document, spans]: HTMLParseResult = parseProvenance('<b>Bold</b>')
+ * spans.get(document) // { start: 0, end: 11 }
+ * ```
  */
 export type HTMLParseResult = readonly [
 	document: HTMLDocument,
@@ -246,13 +379,38 @@ export type HTMLParseResult = readonly [
  * @remarks
  * A mapped `undefined` marks an output identity returned for separate sources. An absent
  * entry means the output retained its own identity or has no recorded derivation.
+ *
+ * @example
+ * ```ts
+ * import type { HTMLDerivation, HTMLDocument } from '@orkestrel/html'
+ * import { parseDocument, pruneDocument } from '@orkestrel/html'
+ *
+ * const [pruned, derivations]: HTMLDerivation<HTMLDocument> = pruneDocument(
+ *   parseDocument('<p>Keep<!-- drop --></p>'),
+ *   (node) => (node.category === 'comment' ? [] : [node]),
+ * )
+ * pruned.children.length // 1
+ * derivations.size // 2: the rebuilt `p` and the rebuilt document
+ * ```
  */
 export type HTMLDerivation<T> = readonly [
 	value: T,
 	derivations: ReadonlyMap<HTMLNode, HTMLNode | undefined>,
 ]
 
-/** Describes the text, source region, and close boundary returned by a raw-text scan. */
+/**
+ * Describes the text, source region, and close boundary returned by a raw-text scan.
+ *
+ * @example
+ * ```ts
+ * import type { HTMLRawText } from '@orkestrel/html'
+ * import { scanRawText } from '@orkestrel/html'
+ *
+ * const raw: HTMLRawText = scanRawText('a < b</style>', 0, 'style')
+ * raw.node.value // 'a < b'
+ * raw.closed // true
+ * ```
+ */
 export interface HTMLRawText {
 	/** Holds the raw or entity-decoded text node. */
 	readonly node: TextNode
@@ -272,6 +430,14 @@ export interface HTMLRawText {
  * @param node - The node being folded
  * @param children - The node's children, each already folded to `T`; empty for a leaf
  * @returns The folded value of `node`
+ *
+ * @example
+ * ```ts
+ * import type { ElementNode, HTMLHandler } from '@orkestrel/html'
+ *
+ * const countElements: HTMLHandler<ElementNode, number> = (_node, children) =>
+ *   1 + children.reduce((total, value) => total + value, 0)
+ * ```
  */
 export type HTMLHandler<TNode, T> = (node: TNode, children: readonly T[]) => T
 
@@ -280,6 +446,21 @@ export type HTMLHandler<TNode, T> = (node: TNode, children: readonly T[]) => T
  * category, keyed by that category. Every key is required, because a fold is total over
  * the AST: there is no node it may skip. A leaf shared by several positions is folded at each
  * of them, and a container reached a second time is folded with no children.
+ *
+ * @example
+ * ```ts
+ * import type { HTMLHandlerMap } from '@orkestrel/html'
+ * import { createHTML } from '@orkestrel/html'
+ *
+ * const words: HTMLHandlerMap<number> = {
+ *   document: (_node, children) => children.reduce((total, value) => total + value, 0),
+ *   element: (_node, children) => children.reduce((total, value) => total + value, 0),
+ *   text: (node) => node.value.split(' ').filter(Boolean).length,
+ *   comment: () => 0,
+ *   doctype: () => 0,
+ * }
+ * createHTML('<p>Two words</p><p>and three more</p>').fold(words) // 5
+ * ```
  */
 export interface HTMLHandlerMap<T> {
 	/** Folds the {@link HTMLDocument} root from its already-folded children. */
@@ -301,6 +482,14 @@ export interface HTMLHandlerMap<T> {
  *
  * @param node - The node to rewrite, with its children already rewritten
  * @returns The replacement node
+ *
+ * @example
+ * ```ts
+ * import type { HTMLRewriteHandler } from '@orkestrel/html'
+ *
+ * const shout: HTMLRewriteHandler = (node) =>
+ *   node.category === 'text' ? { category: 'text', value: node.value.toUpperCase() } : node
+ * ```
  */
 export type HTMLRewriteHandler = (node: HTMLNode) => HTMLNode
 
@@ -310,6 +499,14 @@ export type HTMLRewriteHandler = (node: HTMLNode) => HTMLNode
  *
  * @param node - The node to prune, with its children already pruned
  * @returns No nodes to drop it, its children to unwrap it, or replacement nodes
+ *
+ * @example
+ * ```ts
+ * import type { HTMLPruneHandler } from '@orkestrel/html'
+ *
+ * const unwrapSpans: HTMLPruneHandler = (node) =>
+ *   node.category === 'element' && node.name === 'span' ? node.children : [node]
+ * ```
  */
 export type HTMLPruneHandler = (node: HTMLNode) => readonly HTMLNode[]
 
@@ -342,18 +539,33 @@ export type HTMLTextMode = 'normal' | 'preserved' | 'cell' | 'row'
  * they cannot lower:
  * - every `UNSAFE_ELEMENTS` subtree is removed whole, never unwrapped, so its text can
  *   never resurface as content;
+ * - a `METADATA_ELEMENTS` member the allowlist does not name is removed whole, so a
+ *   `title` never becomes body text;
  * - every case-insensitive `on*` handler attribute is removed, as are `style`, `srcdoc`,
- *   and namespace/`xlink` attributes;
- * - a `URL_ATTRIBUTES` value is entity-decoded and stripped of ASCII whitespace and
- *   control characters before its scheme is checked, and `javascript:`, `data:`,
- *   `vbscript:`, `file:`, and the protocol-relative forms (`//`, `\\`, `/\`) are refused
- *   whatever `schemes` says - only a relative URL or an allowed scheme survives, and a
- *   value that does not is removed rather than emptied;
- * - a safe element that is merely outside the allowlist is unwrapped to its children, so
- *   wrapper soup melts while its content is kept, and a doctype survives untouched.
+ *   `xmlns`, and every name holding `:`;
+ * - a `URL_ATTRIBUTES` value is entity-decoded and stripped of whitespace and control
+ *   characters before its scheme is checked, and `javascript:`, `data:`, `vbscript:`,
+ *   `file:`, and the protocol-relative forms (`//`, `\\`, `/\`, `\/`) are refused whatever
+ *   `schemes` says - only a relative URL or an allowed scheme survives, and a value that
+ *   does not is removed rather than emptied;
+ * - any other element that is merely outside the allowlist is unwrapped to its children,
+ *   so wrapper soup melts while its content is kept, and a doctype is kept in the form the
+ *   renderer writes, or dropped when the renderer refuses it.
  *
- * Sanitizing is a fixpoint: sanitizing an already-sanitized document changes nothing,
- * and re-parsing sanitized output sanitizes to the same AST.
+ * Sanitizing is a fixpoint on its own output: sanitizing an already-sanitized document
+ * changes nothing. Reparsing the serialized output can move nodes once, where an unwrapped
+ * element left a block the parser closes around, and that reparse is a fixpoint of both
+ * sanitizing and the render-reparse roundtrip.
+ *
+ * @example
+ * ```ts
+ * import type { HTMLSanitizeOptions } from '@orkestrel/html'
+ * import { createHTML, renderHTML } from '@orkestrel/html'
+ *
+ * const options: HTMLSanitizeOptions = { elements: ['p', 'a'], comments: true }
+ * renderHTML(createHTML('<div><p>Hi<!-- kept --></p></div>').sanitize(options).document)
+ * // '<p>Hi<!-- kept --></p>'
+ * ```
  */
 export interface HTMLSanitizeOptions {
 	/** Holds the allowed element names, replacing the default safe element set. */
@@ -371,7 +583,7 @@ export interface HTMLSanitizeOptions {
  * reduces a page to the prose a reader (or a language model) actually wants.
  *
  * @remarks
- * - `base` - the URL that relative `href` / `src` values are resolved against.
+ * - `base` - the URL that relative `URL_ATTRIBUTES` values are resolved against.
  * - `elements` - the element names kept as content, replacing the `CONTENT_ELEMENTS` default.
  * - `boilerplate` - the element names whose whole region is removed, replacing
  *   `BOILERPLATE_ELEMENTS`.
@@ -380,16 +592,29 @@ export interface HTMLSanitizeOptions {
  * marked `hidden` or `aria-hidden="true"`; sanitizes with the defaults, because content
  * extraction is not a second security surface; re-roots at the single `main` or single
  * `article` when exactly one exists; keeps the `elements` set and unwraps everything else to
- * its children; unwraps a wrapper whose only child is another element; collapses inter-word
- * whitespace outside `pre` and `code`; drops an empty non-void element; and resolves
- * relative `href` / `src` against `base`, leaving a value it cannot resolve as written. The
- * region and chrome prune runs before the sanitize pass by necessity - `hidden` and
- * `aria-hidden` are outside `SAFE_ATTRIBUTES`, so sanitizing first would consume the
- * evidence that pass reads. The result is a pruned {@link HTMLInterface}, never a string:
- * rendering stays a separate, downstream choice.
+ * its children, with one space at each edge of an unwrapped `BLOCK_ELEMENTS` member that has
+ * children; collapses an attribute-free element whose only child is an element of the same
+ * name into that child; drops an empty element other than a void element, `td`, or `th`;
+ * resolves each `URL_ATTRIBUTES` value against `base`, keeping the written value when it
+ * cannot be resolved or the resolved value is one `sanitizeURL` refuses; and finally
+ * collapses whitespace in every text node outside a `pre` or `code` element. The region and
+ * chrome prune runs before the sanitize pass by necessity - `hidden` and `aria-hidden` are
+ * outside `SAFE_ATTRIBUTES`, so sanitizing first would consume the evidence that pass reads.
+ * The result is a pruned {@link HTMLInterface}, never a string: rendering stays a separate,
+ * downstream choice.
+ *
+ * @example
+ * ```ts
+ * import type { HTMLDistillOptions } from '@orkestrel/html'
+ * import { createHTML, renderHTML } from '@orkestrel/html'
+ *
+ * const options: HTMLDistillOptions = { base: 'https://docs.example/guide/' }
+ * renderHTML(createHTML('<p><a href="next">Next</a></p>').distill(options).document)
+ * // '<p><a href="https://docs.example/guide/next">Next</a></p>'
+ * ```
  */
 export interface HTMLDistillOptions {
-	/** Holds the URL that relative `href` / `src` values are resolved against. */
+	/** Holds the URL that relative `URL_ATTRIBUTES` values are resolved against. */
 	readonly base?: string
 	/** Holds the element names kept as content, replacing the default content set. */
 	readonly elements?: ReadonlySet<string> | readonly string[]
@@ -417,17 +642,27 @@ export interface HTMLDistillOptions {
  *   pipeable through any {@link TransformStream} / {@link WritableStream}.
  * - **Roundtrip laws.** Parsing what the renderer wrote returns the same AST, and
  *   rendering that reparse returns the same string - so the AST is a fixpoint and the
- *   canonical serialization is idempotent. Sanitizing is a fixpoint too, through a
- *   reparse as well as directly. What roundtrips is the AST, not the input bytes:
- *   canonical output lowercases names, quotes every value, re-encodes character
- *   references minimally, writes `<br/>` as `<br>`, and keeps dropped constructs
- *   dropped. A hand-built AST that violates an invariant - a void element carrying
- *   children, a raw body containing its own close tag, an invalid tag name - is rendered
- *   for safety rather than fidelity.
+ *   canonical serialization is idempotent. Sanitizing is a fixpoint on its own output, and
+ *   one reparse of its serialization is a fixpoint of both sanitizing and the roundtrip.
+ *   What roundtrips is the AST, not the input bytes: canonical output lowercases names,
+ *   quotes every value, re-encodes character references minimally, writes `<br/>` as
+ *   `<br>`, and keeps dropped constructs dropped. A hand-built AST that violates an
+ *   invariant - a void element carrying children, a raw body that does not end at the
+ *   close tag written after it, an invalid tag name - is rendered for safety rather than
+ *   fidelity.
  * - **The surface.** `document` (the AST root), `walk` (the deep traversal), `find` /
  *   `filter` / `reduce` (queries built on `walk`), `map` (the bottom-up rewrite), `fold`
  *   (the total catamorphism), `stream` (the shallow backpressured source), and
  *   `sanitize` / `distill` (the document-shaping engines).
+ *
+ * @example
+ * ```ts
+ * import type { HTMLInterface } from '@orkestrel/html'
+ * import { createHTML } from '@orkestrel/html'
+ *
+ * const page: HTMLInterface = createHTML('<h1>Title</h1><p>Body</p>')
+ * page.filter((node) => node.category === 'element').length // 2
+ * ```
  */
 export interface HTMLInterface {
 	/** Exposes the stored {@link HTMLDocument} AST root. */

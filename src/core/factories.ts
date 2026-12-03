@@ -8,7 +8,7 @@ import { HTML } from './HTML.js'
  *
  * @remarks
  * Given a `string`, parses it into an {@link HTMLDocument}: a whole page and a bare fragment
- * are the same shape here, nothing is implied or inserted that the source did not write, and
+ * are the same shape here, the parser inserts no element the source did not write, and
  * parsing is total - malformed markup recovers instead of throwing, so there is no error
  * path to handle. Given an {@link HTMLDocument}, that document is adopted as-is and is not
  * re-validated; gate an untrusted value with `isHTMLDocument` first.

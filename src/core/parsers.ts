@@ -13,6 +13,13 @@ import { HTMLParse } from './HTMLParse.js'
  *
  * @param html - The HTML page or fragment source
  * @returns The parsed document; malformed input recovers without throwing
+ *
+ * @example
+ * ```ts
+ * import { parseDocument, renderHTML } from '@orkestrel/html'
+ *
+ * renderHTML(parseDocument('<p>One<p>Two')) // '<p>One</p><p>Two</p>'
+ * ```
  */
 export function parseDocument(html: string): HTMLDocument {
 	return parseProvenance(html)[0]
@@ -28,6 +35,15 @@ export function parseDocument(html: string): HTMLDocument {
  *
  * @param html - The HTML page or fragment source
  * @returns The parsed document and its operation-owned spans
+ *
+ * @example
+ * ```ts
+ * import { parseProvenance } from '@orkestrel/html'
+ *
+ * const [document, spans] = parseProvenance('<p>One</p>\r\n<p>Two</p>')
+ * const second = document.children[2]
+ * second === undefined ? undefined : spans.get(second) // { start: 12, end: 22 }
+ * ```
  */
 export function parseProvenance(html: string): HTMLParseResult {
 	return new HTMLParse(html).result

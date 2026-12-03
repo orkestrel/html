@@ -182,7 +182,7 @@ describe('recursive HTML guards', () => {
 		expect(renderHTML(mapped.document)).toBe('<p>DONE</p><p>DONE</p><i>mark</i><i></i>')
 	})
 
-	it('returns false without throwing for hostile getters and revoked proxies', () => {
+	it('returns false without throwing for throwing getters and revoked proxies', () => {
 		for (const hostile of [buildHostileHTMLNode(), buildRevokedHTMLNode()]) {
 			expect(() => isHTMLNode(hostile)).not.toThrow()
 			expect(isHTMLNode(hostile)).toBe(false)
@@ -191,7 +191,7 @@ describe('recursive HTML guards', () => {
 		}
 	})
 
-	it('rejects a hostile custom prototype without reading its inherited getter', () => {
+	it('rejects a trapped custom prototype without reading its inherited getter', () => {
 		const node = {
 			category: 'element',
 			name: 'div',

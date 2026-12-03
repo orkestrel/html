@@ -16,15 +16,8 @@ const EXAMPLE_LANGUAGE = 'ts'
 const GUIDE_SPEC = 'guides/html.md'
 /** Each import specifier this package's own guides may resolve against. */
 const MODULES = Object.freeze({ '@orkestrel/html': 'src/core', '@src/core': 'src/core' })
-/**
- * Declarations deliberately kept out of the barrel, as `computeSymbolKey` strings.
- *
- * A class that one-class-per-file evicted from its single consumer cannot become a
- * local, so it stays exported without being public. Naming it here is what makes that
- * intentional rather than forgotten — and the assertion that follows it fails when a name
- * here stops being stranded, so the list cannot rot.
- */
-const INTERNAL: readonly string[] = Object.freeze(['class HTMLParse', 'class HTMLStream'])
+/** Declarations deliberately kept out of the barrel, as `computeSymbolKey` strings. */
+const INTERNAL: readonly string[] = Object.freeze([])
 
 const ELEMENT_HANDLERS = Object.freeze<HTMLHandlerMap<number>>({
 	document: (_, children) => children.reduce((total, value) => total + value, 0),
@@ -55,7 +48,6 @@ await new GuideCommand({
 	const { computeSymbolKey, findMissingSymbols } = await import('@orkestrel/guide')
 	const { requireValue } = await import('@orkestrel/test')
 	const {
-		attributeOf,
 		collapseSpace,
 		collapseText,
 		createHTML,
@@ -63,20 +55,21 @@ await new GuideCommand({
 		encodeAttribute,
 		encodeText,
 		extractRegion,
+		findAttribute,
 		foldNode,
 		HTML,
-		isBlockElement,
 		isElementNode,
-		isEmptyElement,
 		isHTMLCodePoint,
 		isHTMLDocument,
 		isHTMLNode,
-		isLiteralElement,
-		isRawElement,
-		isSafeURL,
 		isTextNode,
-		isVoidElement,
 		lowercaseASCII,
+		matchesBlockElement,
+		matchesEmptyElement,
+		matchesLiteralElement,
+		matchesRawElement,
+		matchesSafeURL,
+		matchesVoidElement,
 		MAX_DEPTH,
 		mergeText,
 		normalizeSource,
@@ -455,7 +448,7 @@ await new GuideCommand({
 				isElementNode(parsed) ? parsed : undefined,
 				'The anchor fence parsed no element',
 			)
-			expect(attributeOf(anchor, 'TITLE')).toBe('Home')
+			expect(findAttribute(anchor, 'TITLE')).toBe('Home')
 			expect(sanitizeAttributes(anchor, SAFE_ATTRIBUTES, SAFE_URL_SCHEMES)).toEqual([
 				{ name: 'title', value: 'Home' },
 			])
@@ -470,20 +463,20 @@ await new GuideCommand({
 		})
 
 		it('answers a name predicate, a URL predicate, and an emptiness predicate', () => {
-			expect(isVoidElement('BR')).toBe(true)
-			expect(isRawElement('script')).toBe(true)
-			expect(isLiteralElement('title')).toBe(true)
-			expect(isBlockElement('p')).toBe(true)
+			expect(matchesVoidElement('BR')).toBe(true)
+			expect(matchesRawElement('script')).toBe(true)
+			expect(matchesLiteralElement('title')).toBe(true)
+			expect(matchesBlockElement('p')).toBe(true)
 
-			expect(isSafeURL('/a')).toBe(true)
-			expect(isSafeURL('javascript:x')).toBe(false)
-			expect(isSafeURL('ftp://x.dev', new Set(['ftp']))).toBe(true)
+			expect(matchesSafeURL('/a')).toBe(true)
+			expect(matchesSafeURL('javascript:x')).toBe(false)
+			expect(matchesSafeURL('ftp://x.dev', new Set(['ftp']))).toBe(true)
 
 			const image = requireValue(
 				parseDocument('<img src="a.png" alt="A">').children.find(isElementNode),
 				'The image fence parsed no element',
 			)
-			expect(isEmptyElement(image)).toBe(true)
+			expect(matchesEmptyElement(image)).toBe(true)
 		})
 
 		it('holds the AST fixpoint, canonical idempotence, and sanitize fixpoint laws', () => {
@@ -660,18 +653,18 @@ await new GuideCommand({
 				"sanitizeURL('/docs/page', SAFE_URL_SCHEMES) // '/docs/page' - relative is always allowed",
 				"resolveURL('../a', 'https://x.dev/docs/page') // 'https://x.dev/a'",
 				'const anchor = parseDocument(\'<a href="javascript:alert(1)" title="Home" onclick="x()">t</a>\')',
-				"attributeOf(anchor, 'TITLE') // 'Home' - case-insensitive; '' would mean present-but-valueless",
+				"findAttribute(anchor, 'TITLE') // 'Home' - case-insensitive; '' would mean present-but-valueless",
 				"sanitizeAttributes(anchor, SAFE_ATTRIBUTES, SAFE_URL_SCHEMES) // [{ name: 'title', value: 'Home' }]",
 				"resolveAttributes(anchor, 'https://x.dev/docs/') // href resolved, other names lowercased",
-				"isVoidElement('BR') // true - case-insensitive, derived from the name, never stored",
-				"isRawElement('script') // true",
-				"isLiteralElement('title') // true",
-				"isBlockElement('p') // true",
-				"isSafeURL('/a') // true - relative",
-				"isSafeURL('javascript:x') // false - refused whatever the scheme set says",
-				"isSafeURL('ftp://x.dev', new Set(['ftp'])) // true - a caller may widen the safe schemes",
+				"matchesVoidElement('BR') // true - case-insensitive, derived from the name, never stored",
+				"matchesRawElement('script') // true",
+				"matchesLiteralElement('title') // true",
+				"matchesBlockElement('p') // true",
+				"matchesSafeURL('/a') // true - relative",
+				"matchesSafeURL('javascript:x') // false - refused whatever the scheme set says",
+				"matchesSafeURL('ftp://x.dev', new Set(['ftp'])) // true - a caller may widen the safe schemes",
 				'const image = parseDocument(\'<img src="a.png" alt="A">\').children[0]',
-				'isEmptyElement(image) // true',
+				'matchesEmptyElement(image) // true',
 				"const page = createHTML('<P CLASS=a>x<BR/></P>')",
 				'renderHTML(page.document) // \'<p class="a">x<br></p>\' - canonical, not byte-identical to the input',
 				'parseDocument(renderHTML(page.document)) // deep-equals page.document',

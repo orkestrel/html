@@ -4,6 +4,14 @@
  * @remarks
  * The scanners separate tags on this set alone, so none of them mistakes JavaScript's
  * broader Unicode whitespace set for tag separation.
+ *
+ * @example
+ * ```ts
+ * import { HTML_WHITESPACE } from '@orkestrel/html'
+ *
+ * HTML_WHITESPACE.includes('\f') // true
+ * HTML_WHITESPACE.includes('\u00A0') // false - a no-break space is not HTML whitespace
+ * ```
  */
 export const HTML_WHITESPACE = ' \t\n\f\r'
 
@@ -15,6 +23,14 @@ export const HTML_WHITESPACE = ' \t\n\f\r'
  * Voidness is looked up here rather than stored on `ElementNode`, so a node can never
  * disagree with its own tag name, and the renderer writes `<br>` (never `<br/>` and never a
  * close tag) for every member.
+ *
+ * @example
+ * ```ts
+ * import { VOID_ELEMENTS, parseDocument, renderHTML } from '@orkestrel/html'
+ *
+ * VOID_ELEMENTS.includes('img') // true
+ * renderHTML(parseDocument('<p>a<br/>b</br></p>')) // '<p>a<br>b</p>'
+ * ```
  */
 export const VOID_ELEMENTS: readonly string[] = Object.freeze([
 	'area',
@@ -33,14 +49,23 @@ export const VOID_ELEMENTS: readonly string[] = Object.freeze([
 ])
 
 /**
- * Lists the elements whose content is raw text - everything up to the case-insensitive
- * matching close tag becomes one verbatim text node, with no tag scanning and no
- * character-reference decoding inside.
+ * Lists the elements whose content is raw text - everything up to the close tag `findRawClose`
+ * finds becomes one verbatim text node, with no tag scanning and no character-reference
+ * decoding inside.
  *
  * @remarks
- * This is the parser's most important safety boundary, so the renderer refuses to write a
- * raw body that itself contains that close tag sequence rather than emit markup that would
- * reopen the element.
+ * This is the parser's most important safety boundary, so the renderer writes a raw body only
+ * when `findRawClose` finds the close tag written after it at the body's end, rather than
+ * emit markup that would reopen the element.
+ *
+ * @example
+ * ```ts
+ * import { RAW_ELEMENTS, parseDocument } from '@orkestrel/html'
+ *
+ * RAW_ELEMENTS.includes('style') // true
+ * parseDocument('<script>a<b>&amp;</SCRIPT>').children[0]
+ * // { category: 'element', name: 'script', attributes: [], children: [{ category: 'text', value: 'a<b>&amp;' }] }
+ * ```
  */
 export const RAW_ELEMENTS: readonly string[] = Object.freeze(['script', 'style'])
 
@@ -51,6 +76,15 @@ export const RAW_ELEMENTS: readonly string[] = Object.freeze(['script', 'style']
  * @remarks
  * They differ from `RAW_ELEMENTS` only by that decoding: `<title>a &amp; b</title>` holds
  * `a & b`.
+ *
+ * @example
+ * ```ts
+ * import { LITERAL_ELEMENTS, parseDocument } from '@orkestrel/html'
+ *
+ * LITERAL_ELEMENTS.includes('title') // true
+ * parseDocument('<title>a &amp; <b></title>').children[0]
+ * // { category: 'element', name: 'title', attributes: [], children: [{ category: 'text', value: 'a & <b>' }] }
+ * ```
  */
 export const LITERAL_ELEMENTS: readonly string[] = Object.freeze(['textarea', 'title'])
 
@@ -113,8 +147,16 @@ export const METADATA_ELEMENTS: readonly string[] = Object.freeze([
  *
  * @remarks
  * They are the elements that implicitly close an open `p` (see `IMPLIED_CLOSERS`), the
- * boundaries `renderText` writes a line break at, and the boundaries across which the
- * distiller collapses whitespace instead of preserving it.
+ * boundaries `renderText` writes a line break at, and the elements whose unwrap `distill`
+ * pads with one space at each edge.
+ *
+ * @example
+ * ```ts
+ * import { BLOCK_ELEMENTS, parseDocument, renderText } from '@orkestrel/html'
+ *
+ * BLOCK_ELEMENTS.includes('section') // true
+ * renderText(parseDocument('<div>one</div><span>two</span><div>three</div>')) // 'one\ntwo\nthree'
+ * ```
  */
 export const BLOCK_ELEMENTS: readonly string[] = Object.freeze([
 	'address',
@@ -179,7 +221,16 @@ export const BLOCK_ELEMENTS: readonly string[] = Object.freeze([
  * the open `b` element along with the paragraph, and how `<table><tr><td><p><button>x<td>y`
  * still closes the cell after the button barrier rules the paragraph out. An open `p` maps
  * to the whole `BLOCK_ELEMENTS` collection rather than to a second copy of it, so the row
- * and the collection can never drift apart.
+ * and the collection can never drift apart. An open `head` is closed by the
+ * `METADATA_ELEMENTS` rule rather than by a row here.
+ *
+ * @example
+ * ```ts
+ * import { IMPLIED_CLOSERS, parseDocument, renderHTML } from '@orkestrel/html'
+ *
+ * IMPLIED_CLOSERS.li // ['li']
+ * renderHTML(parseDocument('<ul><li>one<li>two</ul>')) // '<ul><li>one</li><li>two</li></ul>'
+ * ```
  */
 export const IMPLIED_CLOSERS: Readonly<Record<string, readonly string[]>> = Object.freeze({
 	p: BLOCK_ELEMENTS,
@@ -218,6 +269,14 @@ export const IMPLIED_CLOSERS: Readonly<Record<string, readonly string[]>> = Obje
  * row guards the `METADATA_ELEMENTS` close: a template's contents stay in `head` as in the
  * WHATWG "in template" mode, and `noframes` keeps its body in `head` the way a browser's
  * raw-text `noframes` does.
+ *
+ * @example
+ * ```ts
+ * import { IMPLIED_BARRIERS, parseDocument, renderHTML } from '@orkestrel/html'
+ *
+ * IMPLIED_BARRIERS.p?.includes('button') // true
+ * renderHTML(parseDocument('<p><button>x<div>y')) // '<p><button>x<div>y</div></button></p>'
+ * ```
  */
 export const IMPLIED_BARRIERS: Readonly<Record<string, readonly string[]>> = Object.freeze({
 	p: Object.freeze(['applet', 'button', 'html', 'marquee', 'object', 'select', 'template']),
@@ -429,9 +488,19 @@ export const IMPLIED_BARRIERS: Readonly<Record<string, readonly string[]>> = Obj
  * unchanged.
  *
  * @remarks
- * A safe element outside this set is unwrapped to its children rather than dropped, so
- * `HTMLSanitizeOptions.elements` narrows what is kept without ever destroying content;
- * `UNSAFE_ELEMENTS` is the separate, unlowerable list of subtrees that are removed whole.
+ * An element outside this set is unwrapped to its children rather than dropped, so
+ * `HTMLSanitizeOptions.elements` narrows what is kept without destroying content; a
+ * `METADATA_ELEMENTS` member outside the set goes whole, because its body is not page
+ * content, and `UNSAFE_ELEMENTS` is the separate, unlowerable list of subtrees that are
+ * removed whole.
+ *
+ * @example
+ * ```ts
+ * import { SAFE_ELEMENTS, createHTML, renderHTML } from '@orkestrel/html'
+ *
+ * SAFE_ELEMENTS.includes('blockquote') // true
+ * renderHTML(createHTML('<font><b>Bold</b></font>').sanitize().document) // '<b>Bold</b>'
+ * ```
  */
 export const SAFE_ELEMENTS: readonly string[] = Object.freeze([
 	'a',
@@ -520,6 +589,15 @@ export const SAFE_ELEMENTS: readonly string[] = Object.freeze([
  * inert after `style`, `link`, `svg`, and `script` are gone and it is where a code block
  * declares its language (`class="language-ts"`). `align` stays subject to the cell-and-value
  * floor `sanitizeAttributes` applies.
+ *
+ * @example
+ * ```ts
+ * import { SAFE_ATTRIBUTES, createHTML, renderHTML } from '@orkestrel/html'
+ *
+ * SAFE_ATTRIBUTES.includes('alt') // true
+ * renderHTML(createHTML('<img src="/logo.png" alt="Logo" id="top">').sanitize().document)
+ * // '<img alt="Logo">'
+ * ```
  */
 export const SAFE_ATTRIBUTES: readonly string[] = Object.freeze([
 	'align',
@@ -545,6 +623,14 @@ export const SAFE_ATTRIBUTES: readonly string[] = Object.freeze([
  * This finite vocabulary keeps alignment validation to exact string normalization and
  * membership: the sanitizer deliberately gains no CSS or value-grammar parser and no
  * general styling policy axis.
+ *
+ * @example
+ * ```ts
+ * import { TABLE_ALIGNMENTS } from '@orkestrel/html'
+ *
+ * TABLE_ALIGNMENTS.includes('center') // true
+ * TABLE_ALIGNMENTS.includes('justify') // false
+ * ```
  */
 export const TABLE_ALIGNMENTS: readonly string[] = Object.freeze(['center', 'left', 'right'])
 
@@ -557,6 +643,14 @@ export const TABLE_ALIGNMENTS: readonly string[] = Object.freeze(['center', 'lef
  * security surface than a style declaration allowlist. `sanitizeAttributes` already receives
  * the owning element, so it can narrow this allowlisted attribute the way it narrows URL
  * attributes without a per-element policy mechanism.
+ *
+ * @example
+ * ```ts
+ * import { TABLE_CELL_ELEMENTS } from '@orkestrel/html'
+ *
+ * TABLE_CELL_ELEMENTS.includes('th') // true
+ * TABLE_CELL_ELEMENTS.includes('tr') // false
+ * ```
  */
 export const TABLE_CELL_ELEMENTS: readonly string[] = Object.freeze(['td', 'th'])
 
@@ -568,6 +662,14 @@ export const TABLE_CELL_ELEMENTS: readonly string[] = Object.freeze(['td', 'th']
  * forms - is always allowed; every other scheme is refused.
  * `HTMLSanitizeOptions.schemes` replaces this set but can never admit `javascript:`,
  * `data:`, `vbscript:`, or `file:`, which are refused outright.
+ *
+ * @example
+ * ```ts
+ * import { SAFE_URL_SCHEMES, sanitizeURL } from '@orkestrel/html'
+ *
+ * sanitizeURL('mailto:team@example.test', SAFE_URL_SCHEMES) // 'mailto:team@example.test'
+ * sanitizeURL('ftp://files.example.test', SAFE_URL_SCHEMES) // ''
+ * ```
  */
 export const SAFE_URL_SCHEMES: readonly string[] = Object.freeze(['http', 'https', 'mailto', 'tel'])
 
@@ -579,6 +681,14 @@ export const SAFE_URL_SCHEMES: readonly string[] = Object.freeze(['http', 'https
  * @remarks
  * `action` and `formaction` are listed even though their elements are removed whole, because
  * a hand-built AST can carry them anywhere.
+ *
+ * @example
+ * ```ts
+ * import { URL_ATTRIBUTES } from '@orkestrel/html'
+ *
+ * URL_ATTRIBUTES.includes('href') // true
+ * URL_ATTRIBUTES.includes('alt') // false
+ * ```
  */
 export const URL_ATTRIBUTES: readonly string[] = Object.freeze([
 	'action',
@@ -647,6 +757,15 @@ export const UNSAFE_ELEMENTS: readonly string[] = Object.freeze([
  * Everything else safe is unwrapped to its children, which is how wrapper soup melts while
  * its text survives. Definition lists are included because a documentation page's terms and
  * definitions are content, not chrome.
+ *
+ * @example
+ * ```ts
+ * import { CONTENT_ELEMENTS, createHTML, renderHTML } from '@orkestrel/html'
+ *
+ * CONTENT_ELEMENTS.includes('h2') // true
+ * renderHTML(createHTML('<h2>Plans</h2><span>Monthly</span>').distill().document)
+ * // '<h2>Plans</h2>Monthly'
+ * ```
  */
 export const CONTENT_ELEMENTS: readonly string[] = Object.freeze([
 	'a',
@@ -690,6 +809,14 @@ export const CONTENT_ELEMENTS: readonly string[] = Object.freeze([
  * @remarks
  * Unlike the content set, these are dropped with their children: a navigation menu's link
  * text is noise in every reading of the page.
+ *
+ * @example
+ * ```ts
+ * import { BOILERPLATE_ELEMENTS, createHTML, renderHTML } from '@orkestrel/html'
+ *
+ * BOILERPLATE_ELEMENTS.includes('footer') // true
+ * renderHTML(createHTML('<p>Story</p><footer>Contact</footer>').distill().document) // '<p>Story</p>'
+ * ```
  */
 export const BOILERPLATE_ELEMENTS: readonly string[] = Object.freeze([
 	'aside',
@@ -702,6 +829,14 @@ export const BOILERPLATE_ELEMENTS: readonly string[] = Object.freeze([
 /**
  * Lists the content regions `distill` tries in priority order when re-rooting a document.
  * A region qualifies only when it occurs exactly once.
+ *
+ * @example
+ * ```ts
+ * import { REGION_ELEMENTS, createHTML, renderHTML } from '@orkestrel/html'
+ *
+ * REGION_ELEMENTS // ['main', 'article']
+ * renderHTML(createHTML('<p>Intro</p><main><p>Body</p></main>').distill().document) // '<p>Body</p>'
+ * ```
  */
 export const REGION_ELEMENTS: readonly string[] = Object.freeze(['main', 'article'])
 
@@ -711,7 +846,7 @@ export const REGION_ELEMENTS: readonly string[] = Object.freeze(['main', 'articl
  *
  * @remarks
  * The parser decodes them in text, attribute values, and literal-text elements through a
- * frozen own-property record read with `Object.hasOwn`, so a hostile name such as
+ * frozen own-property record read with `Object.hasOwn`, so an inherited name such as
  * `&constructor;` is not an entry and every unknown name stays literal.
  *
  * Vendored from https://html.spec.whatwg.org/entities.json, fetched 2026-08-24 into
@@ -719,6 +854,14 @@ export const REGION_ELEMENTS: readonly string[] = Object.freeze(['main', 'articl
  * no-semicolon aliases are intentionally excluded because the tokenizer requires `;`;
  * supporting legacy longest-match behavior would be a security-sensitive rewrite.
  * Every canonical character value is escaped for a readable, verifiable source diff.
+ *
+ * @example
+ * ```ts
+ * import { NAMED_ENTITIES } from '@orkestrel/html'
+ *
+ * NAMED_ENTITIES.amp // '&'
+ * Object.hasOwn(NAMED_ENTITIES, 'constructor') // false
+ * ```
  */
 export const NAMED_ENTITIES: Readonly<Record<string, string>> = Object.freeze({
 	AElig: '\u00C6',
@@ -2856,6 +2999,16 @@ export const NAMED_ENTITIES: Readonly<Record<string, string>> = Object.freeze({
  * The bound is what keeps pathological input - thousands of nested `div` elements, a
  * fuzzer's tag soup - from exhausting the call stack. Past this depth the parser appends
  * content to the deepest allowed element instead of nesting further, so parsing stays total
- * and no text is lost.
+ * and no text is lost. The sanitize and distill engines hand that deepest element no
+ * children, so text the parser flattened there does not survive them.
+ *
+ * @example
+ * ```ts
+ * import { MAX_DEPTH, createHTML, renderText } from '@orkestrel/html'
+ *
+ * const deep = createHTML(`${'<div>'.repeat(MAX_DEPTH)}deepest`)
+ * renderText(deep.document) // 'deepest'
+ * renderText(deep.sanitize().document) // ''
+ * ```
  */
 export const MAX_DEPTH = 64

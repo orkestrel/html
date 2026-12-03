@@ -227,7 +227,7 @@ describe('setup - HTML source builders', () => {
 	})
 })
 
-describe('setup - adversarial corpora', () => {
+describe('setup - untrusted corpora', () => {
 	it('keeps every sanitizer token lowercase and non-empty for the consuming sweep', () => {
 		// HTML.test.ts lowercases the serialized AST and the rendered HTML before matching, so an
 		// uppercase token could never match and its absence assertion would pass vacuously.
@@ -354,7 +354,7 @@ describe('setup - adversarial corpora', () => {
 	})
 })
 
-describe('setup - hostile test values', () => {
+describe('setup - trapped test values', () => {
 	it('throws on every call and returns a non-object from the iterator stand-in', () => {
 		expect(throwHostileHTMLAccess).toThrow('hostile option access')
 		expect(throwHostileHTMLGetter).toThrow('hostile HTML getter')
@@ -362,7 +362,7 @@ describe('setup - hostile test values', () => {
 		expect(typeof returnHTMLNonIterator()).not.toBe('object')
 	})
 
-	it('fails each hostile allowlist at its own collection seam', () => {
+	it('fails each trapped allowlist at its own collection seam', () => {
 		const outcomes = buildHostileHTMLAllowlists().map(readHostileAllowlistOutcome)
 		// A throwing iterator, a proxy trapping every read, and an iterator returning a
 		// non-object - the malformed one fails the protocol rather than the access.
@@ -376,12 +376,12 @@ describe('setup - hostile test values', () => {
 		expect(() => allowlist.size).toThrow('hostile option access')
 	})
 
-	it('throws from every hostile value a structural read touches', () => {
+	it('throws from every trapped value a structural read touches', () => {
 		expect(() => JSON.stringify(buildHostileHTMLNode())).toThrow('hostile HTML getter')
 		expect(() => JSON.stringify(buildRevokedHTMLNode())).toThrow(TypeError)
 	})
 
-	it('inherits the hostile prototype property and throws only when it is read', () => {
+	it('inherits the trapped prototype property and throws only when it is read', () => {
 		const prototype = buildHostileHTMLPrototype()
 		expect(Object.getOwnPropertyDescriptor(prototype, 'poison')?.enumerable).toBe(true)
 		const child: object = Object.create(prototype)

@@ -194,8 +194,16 @@ export function lowercaseASCII(value: string): string {
  *
  * @param name - The element name
  * @returns True if the canonical element set declares the name void; false otherwise
+ *
+ * @example
+ * ```ts
+ * import { matchesVoidElement } from '@orkestrel/html'
+ *
+ * matchesVoidElement('BR') // true
+ * matchesVoidElement('p') // false
+ * ```
  */
-export function isVoidElement(name: string): boolean {
+export function matchesVoidElement(name: string): boolean {
 	return VOID_ELEMENTS.includes(name.toLowerCase())
 }
 
@@ -205,8 +213,16 @@ export function isVoidElement(name: string): boolean {
  *
  * @param name - The element name
  * @returns True if the name is `script` or `style`; false otherwise
+ *
+ * @example
+ * ```ts
+ * import { matchesRawElement } from '@orkestrel/html'
+ *
+ * matchesRawElement('STYLE') // true
+ * matchesRawElement('title') // false
+ * ```
  */
-export function isRawElement(name: string): boolean {
+export function matchesRawElement(name: string): boolean {
 	return RAW_ELEMENTS.includes(name.toLowerCase())
 }
 
@@ -216,8 +232,16 @@ export function isRawElement(name: string): boolean {
  *
  * @param name - The element name
  * @returns True if the name is `title` or `textarea`; false otherwise
+ *
+ * @example
+ * ```ts
+ * import { matchesLiteralElement } from '@orkestrel/html'
+ *
+ * matchesLiteralElement('textarea') // true
+ * matchesLiteralElement('script') // false
+ * ```
  */
-export function isLiteralElement(name: string): boolean {
+export function matchesLiteralElement(name: string): boolean {
 	return LITERAL_ELEMENTS.includes(name.toLowerCase())
 }
 
@@ -226,19 +250,34 @@ export function isLiteralElement(name: string): boolean {
  *
  * @param name - The element name
  * @returns True if the canonical block set contains the name; false otherwise
+ *
+ * @example
+ * ```ts
+ * import { matchesBlockElement } from '@orkestrel/html'
+ *
+ * matchesBlockElement('section') // true
+ * matchesBlockElement('span') // false
+ * ```
  */
-export function isBlockElement(name: string): boolean {
+export function matchesBlockElement(name: string): boolean {
 	return BLOCK_ELEMENTS.includes(name.toLowerCase())
 }
 
 /**
  * Checks whether an element has no child nodes - the predicate the distill pass consults
- * before dropping an empty non-void element.
+ * before dropping an empty element that is not void, `td`, or `th`.
  *
  * @param element - The element to inspect
  * @returns True if `children` is empty; false otherwise
+ *
+ * @example
+ * ```ts
+ * import { matchesEmptyElement } from '@orkestrel/html'
+ *
+ * matchesEmptyElement({ category: 'element', name: 'p', attributes: [], children: [] }) // true
+ * ```
  */
-export function isEmptyElement(element: ElementNode): boolean {
+export function matchesEmptyElement(element: ElementNode): boolean {
 	return element.children.length === 0
 }
 
@@ -570,6 +609,14 @@ export function scanTag(html: string, offset: number): HTMLTag | undefined {
  * @param html - The normalized HTML source
  * @param offset - The offset of the opening `<`
  * @returns The comment node and next offset, or `undefined` when no comment starts here
+ *
+ * @example
+ * ```ts
+ * import { scanComment } from '@orkestrel/html'
+ *
+ * scanComment('<!-- note -->', 0) // { node: { category: 'comment', value: ' note ' }, next: 13 }
+ * scanComment('<?xml version="1.0"?>', 0) // { node: { category: 'comment', value: 'xml version="1.0"?' }, next: 21 }
+ * ```
  */
 export function scanComment(html: string, offset: number): HTMLScan<CommentNode> | undefined {
 	if (html.startsWith('<!--', offset)) {
@@ -818,6 +865,13 @@ export function scanRawText(
  *
  * @param value - The literal text
  * @returns The minimally encoded HTML text
+ *
+ * @example
+ * ```ts
+ * import { encodeText } from '@orkestrel/html'
+ *
+ * encodeText('Fish & "Chips" <3') // 'Fish &amp; "Chips" &lt;3'
+ * ```
  */
 export function encodeText(value: string): string {
 	return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
@@ -829,6 +883,13 @@ export function encodeText(value: string): string {
  *
  * @param value - The literal attribute value
  * @returns The minimally encoded attribute value
+ *
+ * @example
+ * ```ts
+ * import { encodeAttribute } from '@orkestrel/html'
+ *
+ * encodeAttribute('Fish & "Chips" <3') // 'Fish &amp; &quot;Chips&quot; <3'
+ * ```
  */
 export function encodeAttribute(value: string): string {
 	return value.replaceAll('&', '&amp;').replaceAll('"', '&quot;')
@@ -843,7 +904,7 @@ export function encodeAttribute(value: string): string {
  * because a control can split a reference that the strip then joins. A value that a ninth
  * pass would still change fails closed, so neither a hand-built AST nor a sanitized value
  * can defer a dangerous scheme to a later pass. This is the transform half of the URL floor
- * {@link isSafeURL} shares, and either shape of allowlist works: the frozen constant array,
+ * {@link matchesSafeURL} shares, and either shape of allowlist works: the frozen constant array,
  * or the `ReadonlySet` a caller passes through `HTMLSanitizeOptions`.
  *
  * @param value - The source URL, possibly containing HTML entities or obfuscating controls
@@ -905,11 +966,19 @@ export function sanitizeURL(
  * `\/`) is not; and `javascript:`, `data:`, `vbscript:`, and `file:` are refused whatever
  * the allowlist says.
  *
- * @param value - The already entity-decoded URL value
+ * @param value - The URL value; its character references are decoded before it is judged
  * @param schemes - The allowed absolute schemes. Default: `SAFE_URL_SCHEMES`
  * @returns True if the URL passes the sanitizer's protocol floor; false otherwise
+ *
+ * @example
+ * ```ts
+ * import { matchesSafeURL } from '@orkestrel/html'
+ *
+ * matchesSafeURL('/docs/page') // true
+ * matchesSafeURL('javascript:alert(1)', ['javascript']) // false
+ * ```
  */
-export function isSafeURL(
+export function matchesSafeURL(
 	value: string,
 	schemes: ReadonlySet<string> | readonly string[] = SAFE_URL_SCHEMES,
 ): boolean {
@@ -922,6 +991,14 @@ export function isSafeURL(
  * @param value - The relative or absolute URL
  * @param base - The absolute base URL
  * @returns The resolved URL, or the original value when resolution fails
+ *
+ * @example
+ * ```ts
+ * import { resolveURL } from '@orkestrel/html'
+ *
+ * resolveURL('../faq', 'https://docs.example/guide/start') // 'https://docs.example/faq'
+ * resolveURL('faq', 'not a base') // 'faq'
+ * ```
  */
 export function resolveURL(value: string, base: string): string {
 	const outcome = attempt(() => new URL(value, base).href)
@@ -938,8 +1015,24 @@ export function resolveURL(value: string, base: string): string {
  * @param node - The element to inspect
  * @param name - The attribute name
  * @returns Its value, `''` for a present valueless attribute, or `undefined` when absent
+ *
+ * @example
+ * ```ts
+ * import type { ElementNode } from '@orkestrel/html'
+ * import { findAttribute } from '@orkestrel/html'
+ *
+ * const link: ElementNode = {
+ *   category: 'element',
+ *   name: 'a',
+ *   attributes: [{ name: 'href', value: '/guide' }, { name: 'download' }],
+ *   children: [],
+ * }
+ * findAttribute(link, 'HREF') // '/guide'
+ * findAttribute(link, 'download') // ''
+ * findAttribute(link, 'title') // undefined
+ * ```
  */
-export function attributeOf(node: ElementNode, name: string): string | undefined {
+export function findAttribute(node: ElementNode, name: string): string | undefined {
 	const outcome = attempt((): string | undefined => {
 		const expected = name.toLowerCase()
 		for (const attribute of node.attributes) {
@@ -1046,12 +1139,27 @@ export function sanitizeAttributes(
  *
  * @remarks
  * Every {@link URL_ATTRIBUTES} value is resolved through {@link resolveURL}, so an absolute
- * value stays itself and an unresolvable one is left exactly as written. Other attributes
- * pass through with their names ASCII-lowercased.
+ * value comes back in its serialized `href` form and an unresolvable one keeps its written
+ * text. Every other value passes through, and every name is lowercased.
  *
  * @param node - The element whose URL attributes are being resolved
  * @param base - The absolute base URL
  * @returns The element's attributes with every URL value resolved, in source order
+ *
+ * @example
+ * ```ts
+ * import { resolveAttributes } from '@orkestrel/html'
+ *
+ * resolveAttributes(
+ *   {
+ *     category: 'element',
+ *     name: 'a',
+ *     attributes: [{ name: 'HREF', value: 'faq' }, { name: 'title', value: 'FAQ' }],
+ *     children: [],
+ *   },
+ *   'https://docs.example/guide/',
+ * ) // [{ name: 'href', value: 'https://docs.example/guide/faq' }, { name: 'title', value: 'FAQ' }]
+ * ```
  */
 export function resolveAttributes(node: ElementNode, base: string): readonly HTMLAttribute[] {
 	const outcome = attempt((): readonly HTMLAttribute[] =>
@@ -1073,6 +1181,13 @@ export function resolveAttributes(node: ElementNode, base: string): readonly HTM
  *
  * @param value - Text containing arbitrary whitespace
  * @returns The collapsed text
+ *
+ * @example
+ * ```ts
+ * import { collapseSpace } from '@orkestrel/html'
+ *
+ * collapseSpace('  Weekly\n\tnews  ') // 'Weekly news'
+ * ```
  */
 export function collapseSpace(value: string): string {
 	return value.replace(/\s+/g, ' ').trim()
@@ -1083,12 +1198,13 @@ export function collapseSpace(value: string): string {
  *
  * @remarks
  * Never throws: it refuses a construct rather than emit an unsafe one. Invalid element
- * names unwrap to their children. Raw-text bodies containing their own matching close-tag
- * sequence are dropped. Descent stops after {@link MAX_DEPTH}. A container reached a second
- * time renders with no children, so a hand-built cycle ends.
+ * names unwrap to their children. A raw body that {@link findRawClose} does not end at the
+ * close tag written after it is dropped. Descent stops after {@link MAX_DEPTH}. A container
+ * reached a second time renders with no children, so a hand-built cycle ends; a raw or
+ * literal element reads its text children from the node itself, so it writes them again.
  *
  * @param node - The node or document to serialize
- * @returns Canonical HTML, or `''` if a hostile value prevents serialization
+ * @returns Canonical HTML, or `''` if a malformed value prevents serialization
  *
  * @example
  * ```ts
@@ -1570,10 +1686,10 @@ export function mergeText(children: readonly HTMLNode[]): readonly HTMLNode[] {
  *
  * @remarks
  * Every run of whitespace becomes one space and edge whitespace is kept, because the space
- * between `<b>one</b>` and `<i>two</i>` is a word boundary rather than decoration. Applying
- * this at the element that keeps the text - never at one being unwrapped - is what leaves a
- * `pre` or `code` body verbatim while the surrounding prose collapses. A list with no run
- * to collapse is returned as it was passed, with an empty derivation map.
+ * between `<b>one</b>` and `<i>two</i>` is a word boundary rather than decoration. It reads
+ * the direct children alone and never descends, so the caller decides which lists stay
+ * literal. A list with no run to collapse is returned as it was passed, with an empty
+ * derivation map.
  *
  * @param children - The sibling list whose text children are collapsed
  * @returns The collapsed list and its operation-owned derivations
@@ -1933,6 +2049,9 @@ export function renderHTMLPart(node: HTMLNode, children: readonly string[]): str
  *
  * @example
  * ```ts
+ * import type { HTMLNode } from '@orkestrel/html'
+ * import { resolveDerivations } from '@orkestrel/html'
+ *
  * const node: HTMLNode = { category: 'text', value: 'x' }
  * resolveDerivations([[node, node]]).get(node) // node
  * ```
