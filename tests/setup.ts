@@ -79,6 +79,15 @@ export function countHTMLLeaf(): number {
 	return 1
 }
 
+/** Rebuilds a document or element with no attributes and merged text, as `sanitize` derives it, and keeps every other node. */
+export function cleanHTMLNode(node: HTMLNode): readonly HTMLNode[] {
+	return node.category === 'document'
+		? [{ category: 'document', children: mergeText(node.children) }]
+		: node.category === 'element'
+			? [{ ...node, attributes: [], children: mergeText(node.children) }]
+			: [node]
+}
+
 // Fetched from https://html.spec.whatwg.org/entities.json on 2026-08-24. The repository
 // formatter reshaped the file's whitespace after the fetch; the parsed entries are the fetched
 // ones unchanged.

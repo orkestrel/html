@@ -81,6 +81,7 @@ import {
 	buildSharedHTMLPreDocument,
 	buildSparseHTMLDocument,
 	buildURLSafetyCorpus,
+	cleanHTMLNode,
 	collapseBaselineText,
 	countHTMLChildren,
 	countHTMLLeaf,
@@ -1323,19 +1324,13 @@ describe('pruneDocument', () => {
 
 	it('derives one more node for the element at level MAX_DEPTH that holds a child, as `sanitize` counts it', () => {
 		const document = parseDocument('<div>'.repeat(MAX_DEPTH - 1) + '<p>x</p>')
-		const [, derivations] = pruneDocument(document, (node) =>
-			node.category === 'document'
-				? [{ category: 'document', children: mergeText(node.children) }]
-				: node.category === 'element'
-					? [{ ...node, attributes: [], children: mergeText(node.children) }]
-					: [node],
-		)
+		const [, derivations] = pruneDocument(document, cleanHTMLNode)
 		// The document and the 63 `div` elements derive two each, the `p` at level MAX_DEPTH two, because it is handed no children.
 		expect(derivations.size).toBe(2 * (MAX_DEPTH + 1))
 	})
 
 	it('derives the element at level MAX_DEPTH once more when it holds an element child, as `sanitize` counts it', () => {
-		// The parser appends a construct past level MAX_DEPTH as text, so the element child is built by hand.
+		// The parser opens no element past level MAX_DEPTH, so the element child is built by hand.
 		const deepest: HTMLNode = {
 			category: 'element',
 			name: 'p',
@@ -1351,26 +1346,14 @@ describe('pruneDocument', () => {
 				),
 			],
 		}
-		const [, derivations] = pruneDocument(document, (node) =>
-			node.category === 'document'
-				? [{ category: 'document', children: mergeText(node.children) }]
-				: node.category === 'element'
-					? [{ ...node, attributes: [], children: mergeText(node.children) }]
-					: [node],
-		)
+		const [, derivations] = pruneDocument(document, cleanHTMLNode)
 		// The document and the 63 `div` elements derive two each, and the `p` at level MAX_DEPTH two, whatever child it holds.
 		expect(derivations.size).toBe(2 * (MAX_DEPTH + 1))
 	})
 
 	it('derives the element at level MAX_DEPTH once more when it holds a comment child, as `sanitize` counts it', () => {
 		const document = parseDocument('<div>'.repeat(MAX_DEPTH - 1) + '<p><!--c--></p>')
-		const [, derivations] = pruneDocument(document, (node) =>
-			node.category === 'document'
-				? [{ category: 'document', children: mergeText(node.children) }]
-				: node.category === 'element'
-					? [{ ...node, attributes: [], children: mergeText(node.children) }]
-					: [node],
-		)
+		const [, derivations] = pruneDocument(document, cleanHTMLNode)
 		expect(derivations.size).toBe(2 * (MAX_DEPTH + 1))
 	})
 
