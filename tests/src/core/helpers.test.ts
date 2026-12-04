@@ -1334,6 +1334,46 @@ describe('pruneDocument', () => {
 		expect(derivations.size).toBe(2 * (MAX_DEPTH + 1))
 	})
 
+	it('derives the element at level MAX_DEPTH once more when it holds an element child, as `sanitize` counts it', () => {
+		// The parser appends a construct past level MAX_DEPTH as text, so the element child is built by hand.
+		const deepest: HTMLNode = {
+			category: 'element',
+			name: 'p',
+			attributes: [],
+			children: [{ category: 'element', name: 'b', attributes: [], children: [] }],
+		}
+		const document: HTMLDocument = {
+			category: 'document',
+			children: [
+				Array.from({ length: MAX_DEPTH - 1 }).reduce<HTMLNode>(
+					(child) => ({ category: 'element', name: 'div', attributes: [], children: [child] }),
+					deepest,
+				),
+			],
+		}
+		const [, derivations] = pruneDocument(document, (node) =>
+			node.category === 'document'
+				? [{ category: 'document', children: mergeText(node.children) }]
+				: node.category === 'element'
+					? [{ ...node, attributes: [], children: mergeText(node.children) }]
+					: [node],
+		)
+		// The document and the 63 `div` elements derive two each, and the `p` at level MAX_DEPTH two, whatever child it holds.
+		expect(derivations.size).toBe(2 * (MAX_DEPTH + 1))
+	})
+
+	it('derives the element at level MAX_DEPTH once more when it holds a comment child, as `sanitize` counts it', () => {
+		const document = parseDocument('<div>'.repeat(MAX_DEPTH - 1) + '<p><!--c--></p>')
+		const [, derivations] = pruneDocument(document, (node) =>
+			node.category === 'document'
+				? [{ category: 'document', children: mergeText(node.children) }]
+				: node.category === 'element'
+					? [{ ...node, attributes: [], children: mergeText(node.children) }]
+					: [node],
+		)
+		expect(derivations.size).toBe(2 * (MAX_DEPTH + 1))
+	})
+
 	it('keeps the reference of a subtree nothing changed', () => {
 		const document = parseDocument('<div><p>a</p></div>')
 		expect(pruneDocument(document, (node) => [node])[0]).toBe(document)

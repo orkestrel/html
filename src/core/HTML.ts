@@ -116,8 +116,8 @@ export class HTML implements HTMLInterface {
 	 * derived handle therefore retains its parent chain: each intermediate document and
 	 * derivation map back to the nearest handle whose spans were resolved when it was derived.
 	 * A handle built from a string whose spans the host cannot hold answers `undefined` for
-	 * every node, as an adopted document does, and so does a handle whose stage document
-	 * holds more containers than the host holds in one collection.
+	 * every node, as an adopted document does, and so does a handle whose stage trace
+	 * reaches more documents and elements than the host holds in one collection.
 	 *
 	 * @param node - The node whose provenance to look up
 	 * @returns A fresh span value, or `undefined` when the node has no provenance here
@@ -270,8 +270,8 @@ export class HTML implements HTMLInterface {
 	 * throws, because the pass fails closed, and when the walk reaches more documents and
 	 * elements, or the pass derives more nodes, than the host holds in one collection. The
 	 * pass derives one node for each element, comment, and doctype it keeps, one for the
-	 * document, one more for each document or element that holds a child other than text, and
-	 * one for each element at nesting level `MAX_DEPTH` that holds a child
+	 * document, and one more for each document or element that holds a child other than text,
+	 * or that sits at nesting level `MAX_DEPTH` and holds any child
 	 *
 	 * @example
 	 * ```ts

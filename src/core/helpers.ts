@@ -1493,8 +1493,8 @@ export function reduceNodes<C, R>(
  * The deep traversal: `walk`, `find`, `filter`, and `reduce` all iterate this one generator,
  * so one ordering law covers the whole query surface. A leaf is yielded at every position
  * it holds; a container reached a second time is yielded and not expanded again. The walk
- * ends at an unreadable node, and after it yields the first document or element past the
- * number the host holds in one collection.
+ * ends at an unreadable node, and when it expands more documents and elements than the host
+ * holds in one collection, after it yields the container the host refuses.
  *
  * @param node - The root node
  * @returns A depth-bounded generator of visited nodes
