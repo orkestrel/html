@@ -334,6 +334,8 @@ export function decodeEntities(value: string): string {
  *
  * @remarks
  * An unterminated quoted value minimizes to an absent value rather than to invented text.
+ * When the segment holds more distinct names than the host holds in one collection, the scan
+ * ends at the first name the host refuses, so the list keeps the attributes read before it.
  *
  * @param source - The part of a start tag after its name and before `>`
  * @returns Parsed attributes with ASCII-lowercased names and decoded values
@@ -398,7 +400,7 @@ export function scanAttributes(source: string): readonly HTMLAttribute[] {
 				? decodeEntities(source.slice(content, finish))
 				: undefined
 		if (!names.has(name)) {
-			names.add(name)
+			if (!attempt(() => names.add(name)).success) break
 			attributes.push(value === undefined ? { name } : { name, value })
 		}
 		next = finish + (quoted && finish < source.length ? 1 : 0)
@@ -411,8 +413,9 @@ export function scanAttributes(source: string): readonly HTMLAttribute[] {
  *
  * @remarks
  * Duplicate or malformed attributes, ambiguous delimiters, an invalid offset, a close tag,
- * and incomplete input each produce no value: this is the fail-closed source boundary, and
- * it never recovers the way the document walk does.
+ * incomplete input, and more distinct attribute names than the host holds in one collection
+ * each produce no value: this is the fail-closed source boundary, and it never recovers the
+ * way the document walk does.
  *
  * @param html - The exact HTML source
  * @param offset - The UTF-16 offset of the opening `<`
@@ -496,8 +499,9 @@ export function parseStartTag(html: string, offset: number): HTMLStartTag | unde
 			return undefined
 		}
 		const attributeName = lowercaseASCII(html.slice(index, end))
-		if (names.has(attributeName)) return undefined
-		names.add(attributeName)
+		if (names.has(attributeName) || !attempt(() => names.add(attributeName)).success) {
+			return undefined
+		}
 		const valueStart = scanHTMLIndex(end, html.length, (position) => {
 			const code = html.charCodeAt(position)
 			return code === 32 || (code >= 9 && code <= 13 && code !== 11)
@@ -1215,7 +1219,9 @@ export function collapseSpace(value: string): string {
  * each position.
  *
  * @param node - The node or document to serialize
- * @returns Canonical HTML, or `''` if a malformed value prevents serialization
+ * @returns Canonical HTML, or `''` if a malformed value prevents serialization, the output
+ * passes the host's string length, or the walk reaches more documents and elements than the
+ * host holds in one collection
  *
  * @example
  * ```ts
@@ -1257,7 +1263,9 @@ export function renderHTML(node: HTMLNode): string {
  * order and drops the rest.
  *
  * @param node - The node or document to project
- * @returns Structural plain text
+ * @returns Structural plain text, or `''` if a malformed value prevents the projection or the
+ * walk expands more documents and elements than the host holds in one collection, where
+ * `script` and `style` elements are never expanded
  *
  * @example
  * ```ts
@@ -1286,9 +1294,9 @@ export function renderText(node: HTMLNode): string {
 			},
 		]
 		const segments: Array<{ readonly value: string; readonly mode: HTMLTextMode }> = []
-		const expanded = new WeakSet<object>()
-		const tables = new WeakSet<object>()
-		const rows = new WeakSet<object>()
+		const expanded = new Set<object>()
+		const tables = new Set<object>()
+		const rows = new Set<object>()
 		while (stack.length > 0) {
 			const frame = stack.pop()
 			if (frame === undefined) continue
@@ -1419,6 +1427,8 @@ export function renderText(node: HTMLNode): string {
  * @param step - Combines a node with its children's results; `undefined` for an unexpanded
  * container
  * @returns The root's step result
+ * @throws {RangeError} Thrown when the walk reaches more documents and elements than the
+ * host holds in one collection
  *
  * @example
  * ```ts
@@ -1446,7 +1456,7 @@ export function reduceNodes<C, R>(
 		readonly mark: number | undefined
 	}> = [{ node, context, mark: undefined }]
 	const values: R[] = []
-	const reached = new WeakSet<HTMLNode>()
+	const reached = new Set<HTMLNode>()
 	while (pending.length > 0) {
 		const frame = pending.pop()
 		if (frame === undefined) continue
@@ -1482,7 +1492,9 @@ export function reduceNodes<C, R>(
  * @remarks
  * The deep traversal: `walk`, `find`, `filter`, and `reduce` all iterate this one generator,
  * so one ordering law covers the whole query surface. A leaf is yielded at every position
- * it holds; a container reached a second time is yielded and not expanded again.
+ * it holds; a container reached a second time is yielded and not expanded again. The walk
+ * ends at an unreadable node, and after it yields the first document or element past the
+ * number the host holds in one collection.
  *
  * @param node - The root node
  * @returns A depth-bounded generator of visited nodes
@@ -1500,7 +1512,7 @@ export function* walkNodes(node: HTMLNode): Generator<HTMLNode> {
 	// `attempt` returns a value and cannot resume a suspended generator, so this body catches.
 	try {
 		const stack: Array<{ readonly node: HTMLNode; readonly depth: number }> = [{ node, depth: -1 }]
-		const reached = new WeakSet<HTMLNode>()
+		const reached = new Set<HTMLNode>()
 		while (stack.length > 0) {
 			const frame = stack.pop()
 			if (frame === undefined) continue
@@ -1527,11 +1539,13 @@ export function* walkNodes(node: HTMLNode): Generator<HTMLNode> {
  *
  * @remarks
  * A node at the depth cap, and a container reached a second time, is folded with an empty
- * child result list.
+ * child result list. A handler's error reaches the caller.
  *
  * @param node - The root node
  * @param handlers - One handler for every HTML node category
  * @returns The folded value
+ * @throws {RangeError} Thrown when the fold reaches more documents and elements than the
+ * host holds in one collection
  *
  * @example
  * ```ts
@@ -1581,7 +1595,9 @@ export function foldNode<T>(node: HTMLNode, handlers: HTMLHandlerMap<T>): T {
  * @param document - The document to rewrite
  * @param rewrite - The bottom-up rewrite handler
  * @returns The rewritten document and its operation-owned derivations; the input document
- * and an empty map if rewriting throws
+ * and an empty map if rewriting throws, or if the walk reaches more documents and
+ * elements, the rewrite returns more distinct nodes, or the pass derives more nodes than the
+ * host holds in one collection
  *
  * @example
  * ```ts
@@ -1648,7 +1664,9 @@ export function rewriteDocument(
  * A list with nothing to join or drop is returned as it was passed.
  *
  * @param children - The rebuilt sibling list
- * @returns The list with adjacent text joined and empty text removed
+ * @returns The list with adjacent text joined and empty text removed; the list as passed if
+ * reading it throws, or if it holds more runs - each node other than text, and each run of
+ * adjacent non-empty text - than the host holds in one collection
  *
  * @example
  * ```ts
@@ -1703,7 +1721,9 @@ export function mergeText(children: readonly HTMLNode[]): readonly HTMLNode[] {
  * derivation map.
  *
  * @param children - The sibling list whose text children are collapsed
- * @returns The collapsed list and its operation-owned derivations
+ * @returns The collapsed list and its operation-owned derivations; the list as passed and an
+ * empty map if reading it throws, or if it holds more text children than the host holds in
+ * one collection
  *
  * @example
  * ```ts
@@ -1750,7 +1770,9 @@ export function collapseText(children: readonly HTMLNode[]): HTMLDerivation<read
  *
  * @param document - The document to re-root
  * @param names - The candidate region element names, most specific first
- * @returns The re-rooted document and its operation-owned derivations
+ * @returns The re-rooted document and its operation-owned derivations; the document and an
+ * empty map if reading it throws, or if the walk reaches more documents and elements than the
+ * host holds in one collection
  *
  * @example
  * ```ts
@@ -1765,9 +1787,16 @@ export function extractRegion(
 	names: readonly string[],
 ): HTMLDerivation<HTMLDocument> {
 	const outcome = attempt((): HTMLDerivation<HTMLDocument> => {
-		const elements = walkNodes(document)
-			.filter((node): node is ElementNode => node.category === 'element')
-			.toArray()
+		const elements = reduceNodes<number, readonly ElementNode[]>(
+			document,
+			-1,
+			(current, depth) =>
+				current.category === 'document' ? 0 : depth < MAX_DEPTH ? depth + 1 : undefined,
+			(current, _depth, found) => [
+				...(current.category === 'element' ? [current] : []),
+				...(found ?? []).flat(),
+			],
+		)
 		for (const name of names) {
 			const expected = name.toLowerCase()
 			const matches = elements.filter((element) => element.name.toLowerCase() === expected)
@@ -1802,7 +1831,8 @@ export function extractRegion(
  * @param document - The document to rebuild
  * @param prune - The bottom-up handler mapping one node to the nodes that replace it
  * @returns The rebuilt document and its operation-owned derivations, or an empty document
- * and empty map if pruning throws
+ * and empty map if pruning throws, or if the walk reaches more documents and elements, or
+ * the pass derives more nodes, than the host holds in one collection
  *
  * @example
  * ```ts
@@ -2055,6 +2085,10 @@ export function renderHTMLPart(node: HTMLNode, children: readonly string[]): str
 /**
  * Resolves recorded source identities, refusing a node with conflicting origins.
  *
+ * @remarks
+ * Past the host's limit on one collection it throws the host's `RangeError`, which
+ * `rewriteDocument` and `pruneDocument` contain.
+ *
  * @param origins - Source records in operation order
  * @returns Each derived node's sole source, or undefined for an ambiguous source
  *
@@ -2070,11 +2104,20 @@ export function renderHTMLPart(node: HTMLNode, children: readonly string[]): str
 export function resolveDerivations(
 	origins: Iterable<HTMLOrigin>,
 ): ReadonlyMap<HTMLNode, HTMLNode | undefined> {
-	const groups = Map.groupBy(origins, ([node]) => node)
-	return new Map(
-		Array.from(groups, ([node, records]) => {
-			const source = records[0]?.[1]
-			return [node, records.every(([, origin]) => origin === source) ? source : undefined]
+	const records = Array.from(origins)
+	// `new Map` adds through `set`, which throws the host's `RangeError` past its size limit, where `Map.groupBy` ends the process.
+	const firsts = new Map(records.map(([node], index) => [node, index] as const).toReversed())
+	const conflicted = new Set(
+		records.flatMap(([node, source]) => {
+			const first = firsts.get(node)
+			return first !== undefined && records[first]?.[1] !== source ? [node] : []
 		}),
+	)
+	return new Map(
+		records.flatMap(([node, source], index) =>
+			firsts.get(node) === index
+				? [[node, conflicted.has(node) ? undefined : source] as const]
+				: [],
+		),
 	)
 }

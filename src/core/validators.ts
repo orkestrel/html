@@ -145,7 +145,8 @@ export const isDoctypeNode: Guard<DoctypeNode> = recordOf(
  *
  * @param value - The value to validate
  * @returns True if the value is a complete node within {@link MAX_DEPTH} whose every
- * container holds one position; false otherwise
+ * container holds one position, and whose documents and elements number no more than the
+ * host holds in one collection; false otherwise
  *
  * @example
  * ```ts
@@ -157,7 +158,7 @@ export const isDoctypeNode: Guard<DoctypeNode> = recordOf(
  */
 export function isHTMLNode(value: unknown): value is HTMLNode {
 	return holds(() => {
-		const reached = new WeakSet<object>()
+		const reached = new Set<object>()
 		const pending: Array<{ readonly value: unknown; readonly depth: number }> = [
 			{ value, depth: 0 },
 		]

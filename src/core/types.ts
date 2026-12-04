@@ -355,10 +355,34 @@ export interface HTMLScan<TNode extends HTMLNode> {
 }
 
 /**
+ * Describes the options for {@link HTMLParse} - what one document parse records beside its tree.
+ *
+ * @remarks
+ * - `traced` - if `true`, the walk records each node's original-input region; if `false`, it
+ *   records none and the result's map is empty. Default: `true`.
+ *
+ * @example
+ * ```ts
+ * import type { HTMLParseOptions } from '@orkestrel/html'
+ * import { HTMLParse } from '@orkestrel/html'
+ *
+ * const options: HTMLParseOptions = { traced: false }
+ * new HTMLParse('<p>Hi</p>', options).result[1].size // 0
+ * ```
+ */
+export interface HTMLParseOptions {
+	/** Records each node's original-input region. */
+	readonly traced?: boolean
+}
+
+/**
  * Carries the parsed document and its original-input node regions.
  *
  * @remarks
- * The map is operation-owned. Nodes without one source have no entry.
+ * The map is operation-owned. Nodes without one source have no entry. The map is empty when
+ * the walk records more spans than the host holds in one collection: one for each element,
+ * comment, and doctype, one for each text piece before adjacent pieces merge, and one for the
+ * document. The document is complete either way.
  *
  * @example
  * ```ts
@@ -685,7 +709,9 @@ export interface HTMLInterface {
 	 * The sync `for (const node of html.walk())` surface is also consumable by
 	 * `for await (const node of html.walk())`, so an async pipeline needs no second
 	 * iterator. Contrast {@link HTMLInterface.stream}, which is shallow and
-	 * backpressured.
+	 * backpressured. The walk ends after it yields the first document or element past the
+	 * number the host holds in one collection, so `find`, `filter`, and `reduce` answer from
+	 * the part walked.
 	 */
 	walk(): Generator<HTMLNode>
 	/** Finds the first node (depth-first, pre-order) narrowed by a type guard. */
@@ -708,6 +734,9 @@ export interface HTMLInterface {
 	 * Runs a total catamorphism over the document using an {@link HTMLHandlerMap} table -
 	 * one handler per category and no node skipped, so a structure-aware projection needs
 	 * no traversal of its own.
+	 *
+	 * @throws {RangeError} Thrown when the fold reaches more documents and elements than the
+	 * host holds in one collection
 	 */
 	fold<T>(handlers: HTMLHandlerMap<T>): T
 	/**

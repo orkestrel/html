@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs'
+import { isDeepStrictEqual } from 'node:util'
 import { describe, expect, it } from 'vitest'
 import { HTMLParse } from '../../../src/core/HTMLParse.js'
+import { buildHTMLDifferentialSources, buildHTMLSanitizerCorpus } from '../../setup.js'
 
 describe('HTMLParse', () => {
 	it('projects normalized text with its original source span', () => {
@@ -15,6 +17,19 @@ describe('HTMLParse', () => {
 		if (child === undefined) throw new Error('Missing parsed text')
 		expect(spans.get(child)).toEqual({ start: 0, end: 4 })
 		expect(parsed.result).toBe(parsed.result)
+	})
+
+	it('answers an empty map and the recorded document when `traced` is false', () => {
+		const sources = [
+			...buildHTMLDifferentialSources(),
+			...buildHTMLSanitizerCorpus().map((entry) => entry.source),
+		]
+		const differences = sources.filter((source) => {
+			const [document, spans] = new HTMLParse(source, { traced: false }).result
+			return spans.size !== 0 || !isDeepStrictEqual(document, new HTMLParse(source).result[0])
+		})
+		expect(sources.length).toBeGreaterThan(50)
+		expect(differences).toEqual([])
 	})
 
 	it('keeps no thrown error in the parse walk', () => {

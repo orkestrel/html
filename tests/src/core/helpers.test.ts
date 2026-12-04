@@ -25,6 +25,7 @@ import {
 	findRawClose,
 	foldNode,
 	isHTMLDocument,
+	isHTMLNode,
 	lowercaseASCII,
 	matchesBlockElement,
 	matchesEmptyElement,
@@ -58,6 +59,8 @@ import {
 	scanTag,
 	walkNodes,
 } from '@src/core'
+import { createHash } from 'node:crypto'
+import { seededRandom } from '@orkestrel/contract'
 import { describe, expect, it } from 'vitest'
 import { createRecorder } from '@orkestrel/test'
 import {
@@ -1157,6 +1160,24 @@ describe('mergeText', () => {
 		expect(mergeText(empty)).toBe(empty)
 	})
 
+	it('returns the list as passed when reading a sibling throws', () => {
+		const unreadable = new Proxy<HTMLNode>(
+			{ category: 'text', value: 'a' },
+			{
+				get: (target, key) => {
+					if (key === 'value') throw new RangeError('unreadable')
+					return Reflect.get(target, key)
+				},
+			},
+		)
+		const children: readonly HTMLNode[] = [unreadable, { category: 'text', value: 'b' }]
+		// Compares identity as a boolean, so a failure report never reads the unreadable sibling.
+		expect(mergeText(children) === children).toBe(true)
+		const [collapsed, derivations] = collapseText(children)
+		expect(collapsed === children).toBe(true)
+		expect(derivations.size).toBe(0)
+	})
+
 	it('answers every sibling list of the corpora as the bec4eac form does', () => {
 		const lists = buildHTMLSpineCorpus(false).flatMap((document) =>
 			walkNodes(document)
@@ -1282,6 +1303,35 @@ describe('pruneDocument', () => {
 		})
 		expect(seen).toEqual(['text', 'span', 'text', 'p', 'div', 'document'])
 		expect(rendered).toEqual(['<div><p>a</p></div>'])
+	})
+
+	it('derives one node per kept node, one per document, and one per container holding a child other than text, as `sanitize` keeps them', () => {
+		const document = parseDocument('<!DOCTYPE html><p><b></b><!--c--></p><p>x</p>')
+		const [pruned, derivations] = pruneDocument(document, (node) =>
+			node.category === 'document'
+				? [{ category: 'document', children: mergeText(node.children) }]
+				: node.category === 'element'
+					? [{ ...node, attributes: [], children: mergeText(node.children) }]
+					: node.category === 'text'
+						? [node]
+						: [{ ...node }],
+		)
+		expect(renderHTML(pruned)).toBe(renderHTML(document))
+		// The doctype, comment, `b`, and second `p` derive one each; the document and first `p` two each.
+		expect(derivations.size).toBe(8)
+	})
+
+	it('derives one more node for the element at level MAX_DEPTH that holds a child, as `sanitize` counts it', () => {
+		const document = parseDocument('<div>'.repeat(MAX_DEPTH - 1) + '<p>x</p>')
+		const [, derivations] = pruneDocument(document, (node) =>
+			node.category === 'document'
+				? [{ category: 'document', children: mergeText(node.children) }]
+				: node.category === 'element'
+					? [{ ...node, attributes: [], children: mergeText(node.children) }]
+					: [node],
+		)
+		// The document and the 63 `div` elements derive two each, the `p` at level MAX_DEPTH two, because it is handed no children.
+		expect(derivations.size).toBe(2 * (MAX_DEPTH + 1))
 	})
 
 	it('keeps the reference of a subtree nothing changed', () => {
@@ -2269,5 +2319,94 @@ describe('tokenizer rewrites against their bec4eac oracles', () => {
 			closed: false,
 		})
 		expect(scanRawText('a</style', 0, 'style').node.value).toBe('a</style')
+	})
+})
+
+describe('tree pass membership', () => {
+	it('keeps every tree pass answering as 0.0.22 does on 500 seeded documents with shared containers and a cycle', () => {
+		const names = ['div', 'p', 'b', 'table', 'tr', 'td', 'pre', 'span']
+		const leaf: HTMLNode = { category: 'text', value: 'a' }
+		const leaves: readonly HTMLNode[] = [
+			leaf,
+			{ category: 'text', value: 'b  c' },
+			{ category: 'text', value: '\n d ' },
+			{ category: 'comment', value: 'note' },
+		]
+		// Draws in the order `tmp/probes/uh/differential.ts` draws; that probe read the pinned digest on 41ace98.
+		const descriptions = Array.from({ length: 500 }, (_, seed) => {
+			const random = seededRandom(seed)
+			const links: HTMLNode[][] = Array.from({ length: 1 + Math.floor(random() * 3) }, () => [])
+			const ring: readonly HTMLNode[] = links.map((children) => ({
+				category: 'element',
+				name: names[Math.floor(random() * names.length)] ?? 'div',
+				attributes: [],
+				children,
+			}))
+			for (const [index, children] of links.entries()) {
+				children.push(ring[(index + 1) % ring.length] ?? leaf)
+			}
+			const levels = Array.from({ length: 1 + Math.floor(random() * 4) }).reduce<
+				ReadonlyArray<readonly HTMLNode[]>
+			>((built) => {
+				const below = built[0] ?? []
+				const level = Array.from({ length: 1 + Math.floor(random() * 3) }, (): HTMLNode => {
+					const children = Array.from({ length: 1 + Math.floor(random() * 2) }, (): HTMLNode => {
+						const pick = Math.floor(random() * 4)
+						if (pick === 0 && below.length > 0) {
+							return below[Math.floor(random() * below.length)] ?? leaf
+						}
+						if (pick === 1) return ring[0] ?? leaf
+						return leaves[Math.floor(random() * leaves.length)] ?? leaf
+					})
+					return {
+						category: 'element',
+						name: names[Math.floor(random() * names.length)] ?? 'div',
+						attributes: [],
+						children,
+					}
+				})
+				return [level, ...built]
+			}, [])
+			const top = levels[0] ?? []
+			const document: HTMLDocument = {
+				category: 'document',
+				children:
+					Math.floor(random() * 2) === 0
+						? top
+						: [...top, top[Math.floor(random() * top.length)] ?? leaf],
+			}
+			return [
+				renderHTML(document),
+				renderText(document),
+				walkNodes(document)
+					.map((node) => (node.category === 'element' ? node.name : node.category))
+					.toArray()
+					.join(','),
+				String(
+					foldNode(document, {
+						document: countHTMLChildren,
+						element: countHTMLChildren,
+						text: countHTMLChildren,
+						comment: countHTMLChildren,
+						doctype: countHTMLChildren,
+					}),
+				),
+				String(
+					reduceNodes<number, number>(
+						document,
+						0,
+						(_node, level) => (level < MAX_DEPTH ? level + 1 : undefined),
+						(node, _level, children) => countHTMLChildren(node, children ?? []),
+					),
+				),
+				String(isHTMLDocument(document)),
+				String(isHTMLNode(document)),
+				renderHTML(rewriteDocument(document, (node) => node)[0]),
+				renderHTML(pruneDocument(document, (node) => [node])[0]),
+			].join('\u0000')
+		})
+		const digest = createHash('sha256').update(descriptions.join('\n')).digest('hex')
+		// Read on 41ace98, the 0.0.22 release record.
+		expect(digest).toBe('1ae4bba2e3467a9eefafc964c6855c44bd0b25798cf35fbb030458a49f301b75')
 	})
 })

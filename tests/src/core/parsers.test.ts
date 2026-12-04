@@ -1,5 +1,6 @@
 import type { ElementNode } from '@src/core'
 import type { MatrixTime } from '@orkestrel/test'
+import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import {
 	MAX_DEPTH,
@@ -10,7 +11,7 @@ import {
 	renderHTML,
 	walkNodes,
 } from '@src/core'
-import { attempt } from '@orkestrel/contract'
+import { attempt, seededRandom } from '@orkestrel/contract'
 import {
 	appendMatrixConflict,
 	collectMatrixOwed,
@@ -613,6 +614,48 @@ describe('parseProvenance differential against the bec4eac walk', () => {
 				describeHTMLParse(parseProvenanceOracle(source)),
 			)
 		}
+	})
+})
+
+describe('parseProvenance differential against 0.0.22', () => {
+	it('returns the 0.0.22 documents and spans on seeded strings over the text alphabet', () => {
+		const tokens = [
+			'<',
+			'a',
+			'/',
+			'!',
+			'?',
+			'&',
+			';',
+			'>',
+			' ',
+			'\n',
+			'<head>',
+			'</head>',
+			'<title>',
+			'</title>',
+			'<pre>',
+			'</pre>',
+		]
+		const sources = Array.from({ length: 2_000 }, (_, seed) => {
+			const random = seededRandom(seed)
+			return Array.from(
+				{ length: 1 + Math.floor(random() * 24) },
+				() => tokens[Math.floor(random() * tokens.length)] ?? '',
+			).join('')
+		})
+		const mismatches = sources.flatMap((source, seed) => {
+			const [document, spans] = parseProvenance(source)
+			const bare = JSON.stringify(parseDocument(source)) === JSON.stringify(document)
+			const covered = walkNodes(document).every((node) => spans.has(node))
+			return bare && covered ? [] : [seed]
+		})
+		const digest = createHash('sha256')
+			.update(sources.map((source) => describeHTMLParse(parseProvenance(source))).join('\n'))
+			.digest('hex')
+		expect(mismatches).toEqual([])
+		// Read on 41ace98, the 0.0.22 release record, over the same seeds.
+		expect(digest).toBe('a2bc4b6e95c00084acc65cffdac4c11bb8bfa2e5ed2eee083acf5dd92f833906')
 	})
 })
 

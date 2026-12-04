@@ -10,8 +10,9 @@ Create a handle with the `createHTML` function, query it with `find` and `filter
 what you need. Reach for `parseStartTag` where a fail-closed source boundary matters more than
 recovery. Part of the `@orkestrel` line.
 
-- **Total parsing.** Every input produces a document. No parse options, no issue list, no error path:
-  malformed markup recovers per a documented table instead of throwing.
+- **Recovering parsing.** Malformed markup recovers to a document per a documented table instead of
+  throwing. `parseDocument` takes no options and has no issue list and no error path; an
+  exhausted heap ends the process, as does a run past the host's array length.
 - **One AST, many projections.** Nodes are plain readonly data keyed by `category`; querying,
   rewriting, folding, streaming, sanitizing, and rendering are all operations over it.
 - **A real security floor.** `sanitize` removes unsafe subtrees whole, strips every handler and

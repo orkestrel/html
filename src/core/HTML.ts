@@ -16,6 +16,7 @@ import {
 	BLOCK_ELEMENTS,
 	BOILERPLATE_ELEMENTS,
 	CONTENT_ELEMENTS,
+	MAX_DEPTH,
 	METADATA_ELEMENTS,
 	REGION_ELEMENTS,
 	SAFE_ATTRIBUTES,
@@ -32,6 +33,7 @@ import {
 	matchesEmptyElement,
 	mergeText,
 	pruneDocument,
+	reduceNodes,
 	resolveAttributes,
 	resolveURL,
 	renderHTML,
@@ -50,9 +52,10 @@ import { HTMLStream } from './HTMLStream.js'
  *
  * @remarks
  * - **Construction.** Given a `string`, the constructor runs {@link parseProvenance}, which is
- *   total: every input parses, so there is nothing to catch. Given an {@link HTMLDocument},
- *   that document is adopted as-is and is not re-validated - gate an untrusted value with
- *   `isHTMLDocument` first.
+ *   total: malformed markup recovers rather than throwing. An exhausted heap
+ *   ends the process, as does a run past the host's array length. Given an
+ *   {@link HTMLDocument}, that document is adopted as-is and is not re-validated - gate an
+ *   untrusted value with `isHTMLDocument` first.
  * - **Immutable.** Nothing here mutates the stored AST. `map`, `sanitize`, and `distill`
  *   each return a new `HTML`, and the root invariant (`category: 'document'`) always holds.
  * - **Traversal order.** `walk` and the queries built on it are depth-first, pre-order, and
@@ -112,6 +115,9 @@ export class HTML implements HTMLInterface {
 	 * `readonly`, so a caller that changes one after the derive is outside this contract. Until it is collected, a
 	 * derived handle therefore retains its parent chain: each intermediate document and
 	 * derivation map back to the nearest handle whose spans were resolved when it was derived.
+	 * A handle built from a string whose spans the host cannot hold answers `undefined` for
+	 * every node, as an adopted document does, and so does a handle whose stage document
+	 * holds more containers than the host holds in one collection.
 	 *
 	 * @param node - The node whose provenance to look up
 	 * @returns A fresh span value, or `undefined` when the node has no provenance here
@@ -134,6 +140,10 @@ export class HTML implements HTMLInterface {
 	 * Provides the deep traversal - a lazy, depth-first, pre-order, root-inclusive generator over
 	 * every {@link HTMLNode} in the document. `find`, `filter`, and `reduce` all iterate
 	 * this one traversal, so a single ordering law covers the whole query surface.
+	 *
+	 * @remarks
+	 * The walk ends after it yields the first document or element past the number the host
+	 * holds in one collection, so `find`, `filter`, and `reduce` answer from the part walked.
 	 *
 	 * @example
 	 * ```ts
@@ -176,7 +186,11 @@ export class HTML implements HTMLInterface {
 	 * positions builds a document {@link isHTMLDocument} refuses, because every container holds
 	 * one position; a shared text, comment, or doctype leaf stays valid. {@link renderHTML}
 	 * writes such a repeated container with no children at its later positions, apart from a
-	 * raw or literal element, which writes its own text at each position.
+	 * raw or literal element, which writes its own text at each position. The handle holds the
+	 * input document unchanged when the rewrite throws, or when the walk reaches more
+	 * documents and elements, the rewrite returns more distinct nodes, or the pass derives more
+	 * nodes - one for each rebuilt container and one for each distinct node the rewrite returns
+	 * in place of its input - than the host holds in one collection.
 	 *
 	 * @param rewrite - The bottom-up node rewrite
 	 * @returns A new handle over the rewritten document
@@ -204,6 +218,8 @@ export class HTML implements HTMLInterface {
 	 *
 	 * @param handlers - One handler per node category; a fold may skip no node
 	 * @returns The folded value of the document root
+	 * @throws {RangeError} Thrown when the fold reaches more documents and elements than the
+	 * host holds in one collection
 	 */
 	fold<T>(handlers: HTMLHandlerMap<T>): T {
 		return foldNode(this.#document, handlers)
@@ -251,7 +267,11 @@ export class HTML implements HTMLInterface {
 	 *
 	 * @param options - The sanitize allowlists and comment policy
 	 * @returns A new handle over the sanitized document; an empty document when any step
-	 * throws, because the pass fails closed
+	 * throws, because the pass fails closed, and when the walk reaches more documents and
+	 * elements, or the pass derives more nodes, than the host holds in one collection. The
+	 * pass derives one node for each element, comment, and doctype it keeps, one for the
+	 * document, one more for each document or element that holds a child other than text, and
+	 * one for each element at nesting level `MAX_DEPTH` that holds a child
 	 *
 	 * @example
 	 * ```ts
@@ -301,7 +321,12 @@ export class HTML implements HTMLInterface {
 	 *
 	 * @param options - The base URL and the content and boilerplate element sets
 	 * @returns A new handle over the distilled document; an empty document when any step
-	 * throws, because the pass fails closed
+	 * throws, because the pass fails closed, and when the region prune or the sanitize stage
+	 * passes the counts {@link HTML.sanitize} states for its own prune, each stage counting the
+	 * nodes it derives, or when more nodes, text included, sit
+	 * beneath kept `pre` and `code` elements than the host holds in one collection. When the
+	 * content holds more nodes, text included, than that, the collapse stage leaves every
+	 * whitespace run as written
 	 *
 	 * @example
 	 * ```ts
@@ -376,7 +401,13 @@ export class HTML implements HTMLInterface {
 		derivations: ReadonlyMap<HTMLNode, HTMLNode | undefined>,
 	): ReadonlyMap<HTMLNode, HTMLSpan> {
 		return new Map(
-			walkNodes(document).flatMap((node): ReadonlyArray<readonly [HTMLNode, HTMLSpan]> => {
+			reduceNodes<number, readonly HTMLNode[]>(
+				document,
+				-1,
+				(current, depth) =>
+					current.category === 'document' ? 0 : depth < MAX_DEPTH ? depth + 1 : undefined,
+				(current, _depth, found) => [current, ...(found ?? []).flat()],
+			).flatMap((node): ReadonlyArray<readonly [HTMLNode, HTMLSpan]> => {
 				const source = derivations.has(node) ? derivations.get(node) : node
 				const span = this.#traceSpan(source, spans, derivations, new Set())
 				return span === undefined ? [] : [[node, span]]
