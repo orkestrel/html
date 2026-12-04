@@ -140,6 +140,11 @@ Every other finding enters § Deferrals.
 | Block padding in `sanitize` | msg reads glued words in sanitized mail |
 | Distill stability through a reparse | a consumer reports a distill result that changes through a reparse |
 | Raw-text parsing of `xmp`, `noembed`, `noframes`, and `plaintext` in the parser | a fidelity report on unsanitized parse output; sanitize safety does not depend on it |
+| Rename the `HTMLSanitizeOptions` boolean `comments` to an assertion under `.claude/rules/names.md` (Q28); it predates round 0.0.23, and no msg call passes it | the adoption wave in the first row, or a round that changes `HTMLSanitizeOptions` |
+| `reduceNodes`, `foldNode`, and `fold` hold no failure value, so past the host's collection limit they throw its `RangeError`, which their `Thrown when` lines state (Q26) | a consumer folds a document past the host's limit, or scaffold admits a membership held in more than one collection |
+| `mergeText` keeps its `Map` of run ends, and past the host's limit returns adjacent text unmerged, which its `@returns` states (Q25) | the next unit that edits `mergeText`, or a caller that reads adjacent text |
+| `decodeEntities` keeps its global `replace`, so one text run past the host's array length, such as 110,000,000 `&`, ends the process; the guide, `HTML.ts`, and `HTMLParse.ts` state that a host allocation failure propagates and such a run ends the process | a consumer that parses more than 67,108,864 character references in one run, or html declares an input bound |
+| `renderText` marks tables and rows by membership in one `Set` each, a flag role that predates round 0.0.23; the conforming shape is a marker segment per row and cell that carries its owner, found through one `new Map` over the derived list | a unit changes `renderText`'s table projection |
 
 ## Open decisions
 
