@@ -7,6 +7,7 @@ import type {
 	HTMLStartTag,
 } from '@src/core'
 import {
+	HTML_STANDARD_ELEMENTS,
 	MAX_DEPTH,
 	NAMED_ENTITIES,
 	RAW_ELEMENTS,
@@ -29,6 +30,7 @@ import {
 	lowercaseASCII,
 	matchesBlockElement,
 	matchesEmptyElement,
+	matchesHTML,
 	matchesLiteralElement,
 	matchesRawElement,
 	matchesSafeURL,
@@ -478,6 +480,98 @@ describe('element and URL predicates', () => {
 		expect(matchesSafeURL('custom:value', schemes)).toBe(true)
 		expect(matchesSafeURL('https://example.com', schemes)).toBe(false)
 		expect(matchesSafeURL('javascript:value', schemes)).toBe(false)
+	})
+})
+
+describe('whole-payload HTML detection', () => {
+	it('freezes, deduplicates, and sorts the canonical standard element list', () => {
+		expect(Object.isFrozen(HTML_STANDARD_ELEMENTS)).toBe(true)
+		expect(HTML_STANDARD_ELEMENTS.length).toBe(115)
+		expect(HTML_STANDARD_ELEMENTS).toEqual([...new Set(HTML_STANDARD_ELEMENTS)].sort())
+		for (const tag of [
+			'html',
+			'head',
+			'body',
+			'div',
+			'span',
+			'p',
+			'a',
+			'table',
+			'tr',
+			'td',
+			'svg',
+			'math',
+			'param',
+			'col',
+			'wbr',
+		]) {
+			expect(HTML_STANDARD_ELEMENTS).toContain(tag)
+		}
+		for (const nonStandard of ['foo', 'think', 'tool_call', 't', 'f32', 'mycard']) {
+			expect(HTML_STANDARD_ELEMENTS).not.toContain(nonStandard)
+		}
+	})
+
+	it('accepts complete HTML5 documents, standard-element fragments, standalone void tags, and leading comments', () => {
+		const valid = [
+			'<!DOCTYPE html><html><head><title>Page</title></head><body><p>Hi</p></body></html>',
+			'  <!doctype html>\n<div>Hello</div>  ',
+			'<!DOCTYPE html>',
+			'<div><p>hi</p></div>',
+			'<DIV class="card"><P>Hi</P></DIV >',
+			'<br>',
+			'<br/>',
+			'<HR>',
+			'<img src="/a.png" alt="A">',
+			'<table><tr><td>1</td></tr></table>',
+			'<!-- leading comment --><div>hi</div>',
+			'<!-- c1 -->\n<!-- c2 -->\n<!DOCTYPE html><html><body>ok</body></html>',
+			'<script>if (a < b) c()</script>',
+			'<div data-note="a>b">ok</div>',
+			'<div>a</div>\n<div>b</div>',
+		]
+		for (const sample of valid) expect(matchesHTML(sample)).toBe(true)
+	})
+
+	it('rejects prose, code generics, non-standard tags, unclosed markup, XML, and non-string values', () => {
+		const rejected = [
+			'',
+			'   ',
+			'plain text',
+			'List<T>',
+			'Vec<f32>',
+			'if a<b > c',
+			'Hello <b>world</b>',
+			'<foo>bar</foo>',
+			'<think>abc</think>',
+			'<tool_call>{"name":"x"}</tool_call>',
+			'<T>foo</T>',
+			'<f32>1</f32>',
+			'<MyCard />',
+			'<div',
+			'<div>hello',
+			'<div>hello<b>world</b>',
+			'<div>a</div> extra',
+			'<div>a</div> extra </div>',
+			'<div>a</div> extra <div>b</div>',
+			'<div>ok< /div>',
+			'<div>ok</ div>',
+			'<div a=1 a=2>ok</div>',
+			'<div title="unterminated>ok</div>',
+			'<br>extra</br>',
+			'<?xml version="1.0"?><root/>',
+			'<?xml version="1.0"?><div>hi</div>',
+			'<!-- c --><?xml version="1.0"?><div>hi</div>',
+			'<!-- comment only -->',
+			'<!-- unclosed <div>hi</div>',
+			'<!-- comment --> prose <div>hi</div>',
+			'<!DOCTYPE svg><svg></svg>',
+			'<!DOCTYPE html> hello <p>hi</p>',
+		]
+		for (const sample of rejected) expect(matchesHTML(sample)).toBe(false)
+		for (const invalid of [undefined, null, 42, {}, []]) {
+			expect(Reflect.apply(matchesHTML, undefined, [invalid])).toBe(false)
+		}
 	})
 })
 

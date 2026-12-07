@@ -21,9 +21,10 @@ import type {
 	HTMLTextMode,
 	TextNode,
 } from './types.js'
-import { attempt, isFiniteNumber, isFunction, isInteger } from '@orkestrel/contract'
+import { attempt, isFiniteNumber, isFunction, isInteger, isString } from '@orkestrel/contract'
 import {
 	BLOCK_ELEMENTS,
+	HTML_STANDARD_ELEMENTS,
 	LITERAL_ELEMENTS,
 	MAX_DEPTH,
 	NAMED_ENTITIES,
@@ -35,6 +36,7 @@ import {
 	URL_ATTRIBUTES,
 	VOID_ELEMENTS,
 } from './constants.js'
+import { parseDocument } from './parsers.js'
 import { isHTMLCodePoint } from './validators.js'
 
 /**
@@ -279,6 +281,86 @@ export function matchesBlockElement(name: string): boolean {
  */
 export function matchesEmptyElement(element: ElementNode): boolean {
 	return element.children.length === 0
+}
+
+/**
+ * Determines whether a string is a complete HTML document or standard-element fragment rather
+ * than prose, code generics, or non-HTML markup.
+ *
+ * @remarks
+ * Requires whole-payload `<` ... `>` enclosure after trimming whitespace and optional leading
+ * HTML comments, rejects XML processing instructions (`<?...`), standalone comments, custom
+ * or non-HTML tags (`<foo>`, `<think>`, `<T>`), unclosed elements, and payloads with
+ * non-whitespace top-level text outside the matched element or doctype structure.
+ *
+ * @param text - The candidate string to inspect
+ * @returns True if the trimmed payload is a complete HTML document or standard-element
+ * fragment; false otherwise
+ *
+ * @example
+ * ```ts
+ * import { matchesHTML } from '@orkestrel/html'
+ *
+ * matchesHTML('<div><p>Hello</p></div>') // true
+ * matchesHTML('List<T>') // false
+ * ```
+ */
+export function matchesHTML(text: string): boolean {
+	if (!isString(text)) return false
+	const trimmed = text.trim()
+	if (!trimmed.startsWith('<') || !trimmed.endsWith('>') || trimmed.startsWith('<?')) return false
+	let offset = 0
+	for (let index = 0; index < trimmed.length; index = offset) {
+		if (!trimmed.startsWith('<!--', index)) break
+		const comment = scanComment(trimmed, index)
+		if (comment === undefined || comment.next >= trimmed.length) return false
+		offset = scanHTMLIndex(comment.next, trimmed.length, (position) => {
+			const code = trimmed.charCodeAt(position)
+			return code === 32 || (code >= 9 && code <= 13 && code !== 11)
+		})
+	}
+	const body = trimmed.slice(offset)
+	if (!body.startsWith('<') || body.startsWith('<?')) return false
+	if (/^<!doctype\s+html(?:\s|>)/iu.test(body)) {
+		const doctype = scanDoctype(body, 0)
+		if (doctype === undefined || doctype.node.name !== 'html') return false
+		const document = parseDocument(trimmed)
+		return (
+			document.children.some(
+				(node) => node.category === 'doctype' || node.category === 'element',
+			) &&
+			!document.children.some((node) => node.category === 'text' && node.value.trim().length > 0)
+		)
+	}
+	const startTag = parseStartTag(body, 0)
+	if (startTag === undefined) return false
+	const tag = startTag.name
+	if (!HTML_STANDARD_ELEMENTS.includes(tag)) return false
+	if (matchesVoidElement(tag)) return startTag.next === body.length
+	const closeIndex = body.lastIndexOf('</')
+	if (closeIndex < startTag.next) return false
+	const nameEnd = closeIndex + 2 + tag.length
+	if (
+		nameEnd >= body.length ||
+		lowercaseASCII(body.slice(closeIndex + 2, nameEnd)) !== tag ||
+		body.charCodeAt(body.length - 1) !== 62
+	) {
+		return false
+	}
+	const trailing = body.slice(nameEnd, -1)
+	if (
+		scanHTMLIndex(0, trailing.length, (position) => {
+			const code = trailing.charCodeAt(position)
+			return code === 32 || (code >= 9 && code <= 13 && code !== 11)
+		}) < trailing.length
+	) {
+		return false
+	}
+	const document = parseDocument(trimmed)
+	return (
+		document.children.some((node) => node.category === 'element' && node.name === tag) &&
+		!document.children.some((node) => node.category === 'text' && node.value.trim().length > 0)
+	)
 }
 
 /**
