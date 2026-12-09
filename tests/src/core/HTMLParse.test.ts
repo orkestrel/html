@@ -167,4 +167,15 @@ describe('HTMLParse', () => {
 			}
 		})
 	})
+
+	it('pins prototype members as non-configurable', () => {
+		const resultDescriptor = Object.getOwnPropertyDescriptor(HTMLParse.prototype, 'result')
+		const constructorDescriptor = Object.getOwnPropertyDescriptor(
+			HTMLParse.prototype,
+			'constructor',
+		)
+		expect(resultDescriptor?.configurable).toBe(false)
+		expect(constructorDescriptor?.configurable).toBe(false)
+		expect(constructorDescriptor?.writable).toBe(false)
+	})
 })

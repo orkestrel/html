@@ -767,3 +767,21 @@ export interface HTMLInterface {
 	 */
 	distill(options?: HTMLDistillOptions): HTMLInterface
 }
+
+/**
+ * Represents one completed document parse — the parsed {@link HTMLDocument} node and its
+ * original-input provenance map, exposed through the `result` property.
+ */
+export interface HTMLParseInterface {
+	/** Exposes the parsed document and its original-input node regions. */
+	readonly result: HTMLParseResult
+}
+
+/**
+ * Represents one shallow, backpressured child-node stream — the pull-based
+ * {@link ReadableStream} instance exposed through the `result` property.
+ */
+export interface HTMLStreamInterface {
+	/** Exposes the stream over the children, in their order. */
+	readonly result: ReadableStream<HTMLNode>
+}

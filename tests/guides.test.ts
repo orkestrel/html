@@ -182,6 +182,10 @@ await new GuideCommand({
 				expect(report.methods.filter((finding) => finding.spec === entry.spec)).toEqual([])
 			})
 
+			it('keeps documented method groups aligned with declared behavioral types', () => {
+				expect(report.declarations.filter((finding) => finding.spec === entry.spec)).toEqual([])
+			})
+
 			// The equality gate: a `Summary` cell against its export's description paragraph, a
 			// titled fence against the `@example` of that title. The shared report owns the
 			// comparison and names both sides; converge the selected authority through the native

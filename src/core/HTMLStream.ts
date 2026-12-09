@@ -1,4 +1,5 @@
-import type { HTMLNode } from './types.js'
+import type { HTMLNode, HTMLStreamInterface } from './types.js'
+import { pinMembers } from '@orkestrel/contract'
 
 /**
  * Owns the indexed cursor of one shallow document stream.
@@ -15,7 +16,7 @@ import type { HTMLNode } from './types.js'
  * for await (const node of stream) node.category // 'element', then 'element'
  * ```
  */
-export class HTMLStream {
+export class HTMLStream implements HTMLStreamInterface {
 	readonly #children: readonly HTMLNode[]
 	readonly #result: ReadableStream<HTMLNode>
 	#index = 0
@@ -40,5 +41,9 @@ export class HTMLStream {
 		}
 		controller.enqueue(node)
 		this.#index += 1
+	}
+
+	static {
+		pinMembers(HTMLStream.prototype, 'HTMLStream')
 	}
 }

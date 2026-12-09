@@ -2,6 +2,7 @@ import type {
 	ElementNode,
 	HTMLDocument,
 	HTMLNode,
+	HTMLParseInterface,
 	HTMLParseOptions,
 	HTMLParseResult,
 	HTMLSpan,
@@ -9,7 +10,7 @@ import type {
 	HTMLOpenPosition,
 	TextNode,
 } from './types.js'
-import { attempt } from '@orkestrel/contract'
+import { attempt, pinMembers } from '@orkestrel/contract'
 import {
 	IMPLIED_BARRIERS,
 	IMPLIED_CLOSERS,
@@ -57,7 +58,7 @@ import {
  * new HTMLParse('<p>Hi</p>', { traced: false }).result[1].size // 0
  * ```
  */
-export class HTMLParse {
+export class HTMLParse implements HTMLParseInterface {
 	readonly #source: string
 	readonly #shifts: readonly number[]
 	// Starts undefined when `traced` is false, and latches to undefined when the host refuses an entry.
@@ -410,5 +411,9 @@ export class HTMLParse {
 		const pattern = /<[!/?A-Za-z]/g
 		pattern.lastIndex = index
 		return pattern.exec(this.#source)?.index ?? this.#source.length
+	}
+
+	static {
+		pinMembers(HTMLParse.prototype, 'HTMLParse')
 	}
 }
