@@ -54,10 +54,14 @@ await new GuideCommand({
 		decodeEntities,
 		encodeAttribute,
 		encodeText,
+		extractHTMLTableGrid,
 		extractRegion,
 		findAttribute,
 		foldNode,
+		HIDDEN_ELEMENTS,
 		HTML,
+		HTML_MAX_COLSPAN,
+		HTML_MAX_ROWSPAN,
 		isElementNode,
 		isHTMLCodePoint,
 		isHTMLDocument,
@@ -66,6 +70,7 @@ await new GuideCommand({
 		lowercaseASCII,
 		matchesBlockElement,
 		matchesEmptyElement,
+		matchesHiddenElement,
 		matchesLiteralElement,
 		matchesRawElement,
 		matchesSafeURL,
@@ -471,6 +476,19 @@ await new GuideCommand({
 			expect(matchesRawElement('script')).toBe(true)
 			expect(matchesLiteralElement('title')).toBe(true)
 			expect(matchesBlockElement('p')).toBe(true)
+			expect(HIDDEN_ELEMENTS.includes('ix:header')).toBe(true)
+			expect(HTML_MAX_COLSPAN).toBe(32)
+			expect(HTML_MAX_ROWSPAN).toBe(64)
+
+			const hiddenBlock = parseDocument('<div style="display: none">note</div>').children.find(
+				isElementNode,
+			)
+			expect(hiddenBlock === undefined ? false : matchesHiddenElement(hiddenBlock)).toBe(true)
+
+			const spanTable = parseDocument(
+				'<table><tr><th colspan="2">Summary</th></tr><tr><td>A</td><td>1</td></tr></table>',
+			).children.find(isElementNode)
+			expect(spanTable === undefined ? 0 : extractHTMLTableGrid(spanTable).columns).toBe(2)
 
 			expect(matchesSafeURL('/a')).toBe(true)
 			expect(matchesSafeURL('javascript:x')).toBe(false)
@@ -664,6 +682,12 @@ await new GuideCommand({
 				"matchesRawElement('script') // true",
 				"matchesLiteralElement('title') // true",
 				"matchesBlockElement('p') // true",
+				"HIDDEN_ELEMENTS.includes('ix:header') // true",
+				'HTML_MAX_COLSPAN // 32',
+				'HTML_MAX_ROWSPAN // 64',
+				'const hiddenBlock = parseDocument(\'<div style="display: none">note</div>\').children[0]',
+				"hiddenBlock?.category === 'element' ? matchesHiddenElement(hiddenBlock) : false // true",
+				"spanTable?.category === 'element' ? extractHTMLTableGrid(spanTable).columns : 0 // 2",
 				"matchesSafeURL('/a') // true - relative",
 				"matchesSafeURL('javascript:x') // false - refused whatever the scheme set says",
 				"matchesSafeURL('ftp://x.dev', new Set(['ftp'])) // true - a caller may widen the safe schemes",

@@ -17,13 +17,28 @@ import type {
 	HTMLSource,
 	HTMLSpan,
 	HTMLStartTag,
+	HTMLTableGrid,
+	HTMLTableGridCell,
+	HTMLTableGridOptions,
 	HTMLTag,
 	HTMLTextMode,
 	TextNode,
 } from './types.js'
-import { attempt, isFiniteNumber, isFunction, isInteger, isString } from '@orkestrel/contract'
+import {
+	attempt,
+	defaultOption,
+	isFiniteNumber,
+	isFunction,
+	isInteger,
+	isString,
+	parseInteger,
+	resolveOptions,
+} from '@orkestrel/contract'
 import {
 	BLOCK_ELEMENTS,
+	HIDDEN_ELEMENTS,
+	HTML_MAX_COLSPAN,
+	HTML_MAX_ROWSPAN,
 	HTML_STANDARD_ELEMENTS,
 	LITERAL_ELEMENTS,
 	MAX_DEPTH,
@@ -281,6 +296,190 @@ export function matchesBlockElement(name: string): boolean {
  */
 export function matchesEmptyElement(element: ElementNode): boolean {
 	return element.children.length === 0
+}
+
+/**
+ * Determines whether an element is hidden by tag (`HIDDEN_ELEMENTS`), `hidden` attribute,
+ * `aria-hidden="true"`, or inline `style` (`display:none` / `visibility:hidden`).
+ *
+ * @param element - The HTML element to inspect
+ * @returns True if the element is non-visible chrome or hidden metadata; false otherwise
+ *
+ * @example
+ * ```ts
+ * import { matchesHiddenElement, parseDocument } from '@orkestrel/html'
+ *
+ * const node = parseDocument('<div style="display: none">secret</div>').children[0]
+ * node?.category === 'element' ? matchesHiddenElement(node) : false // true
+ * ```
+ */
+export function matchesHiddenElement(element: ElementNode): boolean {
+	const outcome = attempt(() => {
+		if (HIDDEN_ELEMENTS.includes(lowercaseASCII(element.name))) return true
+		if (findAttribute(element, 'hidden') !== undefined) return true
+		if (findAttribute(element, 'aria-hidden')?.trim().toLowerCase() === 'true') return true
+		const style = findAttribute(element, 'style')
+		return (
+			style !== undefined &&
+			/(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)(?=\s*(?:;|!|$))/i.test(style)
+		)
+	})
+	return outcome.success ? outcome.value : false
+}
+
+/**
+ * Extracts a rectangular 2D table grid from an HTML `table` element with bounded spans,
+ * hidden-element exclusion, and nested-table isolation.
+ *
+ * @remarks
+ * Supported `options`:
+ * - `colspan`: Maximum horizontal span honored per cell. Default: {@link HTML_MAX_COLSPAN}.
+ * - `rowspan`: Maximum vertical span honored per cell. Default: {@link HTML_MAX_ROWSPAN}.
+ *
+ * @param table - The HTML `table` element to project
+ * @param options - Optional span-bounding configuration
+ * @returns The rectangular 2D grid and its uniform column width; empty on non-table, hidden, or malformed input
+ *
+ * @example
+ * ```ts
+ * import { extractHTMLTableGrid, parseDocument } from '@orkestrel/html'
+ *
+ * const table = parseDocument('<table><tr><th colspan="2">Total</th></tr><tr><td>A</td><td>1</td></tr></table>').children[0]
+ * table?.category === 'element' ? extractHTMLTableGrid(table).columns : 0 // 2
+ * ```
+ */
+export function extractHTMLTableGrid(
+	table: ElementNode,
+	options?: HTMLTableGridOptions,
+): HTMLTableGrid {
+	const outcome = attempt((): HTMLTableGrid => {
+		const bounds = resolveOptions(options, {
+			colspan: defaultOption(isInteger, HTML_MAX_COLSPAN),
+			rowspan: defaultOption(isInteger, HTML_MAX_ROWSPAN),
+		})
+		if (bounds.colspan < 1 || bounds.rowspan < 1) return { rows: [], columns: 0 }
+		if (lowercaseASCII(table.name) !== 'table' || matchesHiddenElement(table)) {
+			return { rows: [], columns: 0 }
+		}
+
+		const visited = new Set<ElementNode>([table])
+		const stack: Array<{
+			readonly node: ElementNode
+			readonly depth: number
+			readonly head: boolean
+		}> = []
+		for (let index = table.children.length - 1; index >= 0; index -= 1) {
+			const child = table.children[index]
+			if (child?.category === 'element') stack.push({ node: child, depth: 1, head: false })
+		}
+
+		const rowGroups: Array<{ readonly cells: readonly ElementNode[]; readonly head: boolean }> = []
+		const directCells: ElementNode[] = []
+		while (stack.length > 0) {
+			const current = stack.pop()
+			if (current === undefined) continue
+			const { node, depth, head } = current
+			if (visited.has(node) || matchesHiddenElement(node)) continue
+			visited.add(node)
+			const name = lowercaseASCII(node.name)
+			if (name === 'table' || name === 'caption') continue
+			if (name === 'th' || name === 'td') {
+				directCells.push(node)
+				continue
+			}
+			if (name === 'tr') {
+				const trStack: Array<{ readonly element: ElementNode; readonly trDepth: number }> = []
+				for (let index = node.children.length - 1; index >= 0; index -= 1) {
+					const child = node.children[index]
+					if (child?.category === 'element') trStack.push({ element: child, trDepth: depth + 1 })
+				}
+				const cells: ElementNode[] = []
+				while (trStack.length > 0) {
+					const trFrame = trStack.pop()
+					if (trFrame === undefined) continue
+					const { element, trDepth } = trFrame
+					if (visited.has(element) || matchesHiddenElement(element)) continue
+					visited.add(element)
+					const cellName = lowercaseASCII(element.name)
+					if (cellName === 'table') continue
+					if (cellName === 'th' || cellName === 'td') {
+						cells.push(element)
+						continue
+					}
+					if (trDepth >= MAX_DEPTH) continue
+					for (let index = element.children.length - 1; index >= 0; index -= 1) {
+						const child = element.children[index]
+						if (child?.category === 'element') {
+							trStack.push({ element: child, trDepth: trDepth + 1 })
+						}
+					}
+				}
+				if (cells.length > 0) rowGroups.push({ cells, head })
+				continue
+			}
+			if (depth >= MAX_DEPTH) continue
+			const nextHead = head || name === 'thead'
+			for (let index = node.children.length - 1; index >= 0; index -= 1) {
+				const child = node.children[index]
+				if (child?.category === 'element') {
+					stack.push({ node: child, depth: depth + 1, head: nextHead })
+				}
+			}
+		}
+		if (directCells.length > 0) rowGroups.push({ cells: directCells, head: false })
+		if (rowGroups.length === 0) return { rows: [], columns: 0 }
+
+		const grid: Array<Array<HTMLTableGridCell | undefined>> = []
+		for (let rowIndex = 0; rowIndex < rowGroups.length; rowIndex += 1) {
+			const rowGroup = rowGroups[rowIndex]
+			if (rowGroup === undefined) continue
+			const existingRow = grid[rowIndex]
+			const rowSlots = existingRow ?? []
+			if (existingRow === undefined) grid[rowIndex] = rowSlots
+			let cursor = 0
+			for (let cellIndex = 0; cellIndex < rowGroup.cells.length; cellIndex += 1) {
+				const cellNode = rowGroup.cells[cellIndex]
+				if (cellNode === undefined) continue
+				const freeColumn = scanHTMLIndex(
+					cursor,
+					rowSlots.length,
+					(position) => rowSlots[position] !== undefined,
+				)
+				const parsedColspan = parseInteger(findAttribute(cellNode, 'colspan'))
+				const parsedRowspan = parseInteger(findAttribute(cellNode, 'rowspan'))
+				const colspan =
+					parsedColspan !== undefined && parsedColspan >= 1
+						? Math.min(parsedColspan, bounds.colspan)
+						: 1
+				const rowspan =
+					parsedRowspan !== undefined && parsedRowspan >= 1
+						? Math.min(parsedRowspan, bounds.rowspan)
+						: 1
+				const heading = rowGroup.head || lowercaseASCII(cellNode.name) === 'th'
+				for (let r = rowIndex; r < rowIndex + rowspan; r += 1) {
+					const existingTarget = grid[r]
+					const targetRow = existingTarget ?? []
+					if (existingTarget === undefined) grid[r] = targetRow
+					for (let c = freeColumn; c < freeColumn + colspan; c += 1) {
+						if (targetRow[c] !== undefined) continue
+						targetRow[c] = {
+							node: cellNode,
+							heading,
+							origin: r === rowIndex && c === freeColumn,
+							rowspan,
+							colspan,
+						}
+					}
+				}
+				cursor = freeColumn + colspan
+			}
+		}
+
+		const columns = grid.reduce((max, row) => Math.max(max, row.length), 0)
+		const rows = grid.map((row) => Array.from({ length: columns }, (_, column) => row[column]))
+		return { rows, columns }
+	})
+	return outcome.success ? outcome.value : { rows: [], columns: 0 }
 }
 
 /**

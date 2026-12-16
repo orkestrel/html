@@ -613,8 +613,10 @@ export interface HTMLSanitizeOptions {
  * - `boilerplate` - the element names whose whole region is removed, replacing
  *   `BOILERPLATE_ELEMENTS`.
  *
- * Distilling runs, in order: removes each `boilerplate` region whole and drops any element
- * marked `hidden` or `aria-hidden="true"`; sanitizes with the defaults, because content
+ * Distilling runs, in order: removes each `boilerplate` region whole and drops every hidden
+ * element matched by {@link matchesHiddenElement} (`HIDDEN_ELEMENTS`, `hidden`,
+ * `aria-hidden="true"`, or inline `style` `display:none` / `visibility:hidden`); sanitizes with the
+ * defaults, because content
  * extraction is not a second security surface; re-roots at the single `main` or single
  * `article` when exactly one exists; keeps the `elements` set and unwraps everything else to
  * its children, with one space at each edge of an unwrapped `BLOCK_ELEMENTS` member that has
@@ -624,9 +626,10 @@ export interface HTMLSanitizeOptions {
  * `URL_ATTRIBUTES` value against `base`, writing the value `sanitizeURL` answers for the
  * resolved URL when that value resolves to itself, or the written value when it cannot be
  * resolved, `sanitizeURL` refuses the resolved one, or the answer resolves elsewhere; and finally
- * collapses whitespace in every text node outside a `pre` or `code` element. The region and
- * chrome prune runs before the sanitize pass by necessity - `hidden` and `aria-hidden` are
- * outside `SAFE_ATTRIBUTES`, so sanitizing first would consume the evidence that pass reads.
+ * collapses whitespace in every text node outside a `pre` or `code` element. The hidden-element
+ * prune runs before the sanitize pass by necessity - `hidden`, `aria-hidden`, and `style` are
+ * outside `SAFE_ATTRIBUTES`, and non-standard hidden wrappers unwrap during `sanitize`, so
+ * sanitizing first would consume the evidence that pass reads.
  * The result is a pruned {@link HTMLInterface}, never a string: rendering stays a separate,
  * downstream choice.
  *
@@ -650,6 +653,75 @@ export interface HTMLDistillOptions {
 	 * boilerplate set.
 	 */
 	readonly boilerplate?: ReadonlySet<string> | readonly string[]
+}
+
+/**
+ * Configures {@link extractHTMLTableGrid} — caps per-cell column and row spans to bound
+ * expansion on malformed, unexpected, or untrusted tables.
+ *
+ * @remarks
+ * - `colspan`: Maximum horizontal span honored per cell. Default: {@link HTML_MAX_COLSPAN}.
+ * - `rowspan`: Maximum vertical span honored per cell. Default: {@link HTML_MAX_ROWSPAN}.
+ *
+ * @example
+ * ```ts
+ * import type { HTMLTableGridOptions } from '@orkestrel/html'
+ *
+ * const options: HTMLTableGridOptions = { colspan: 16, rowspan: 32 }
+ * ```
+ */
+export interface HTMLTableGridOptions {
+	/** Sets the maximum horizontal span honored per cell. Default: {@link HTML_MAX_COLSPAN}. */
+	readonly colspan?: number
+	/** Sets the maximum vertical span honored per cell. Default: {@link HTML_MAX_ROWSPAN}. */
+	readonly rowspan?: number
+}
+
+/**
+ * Represents one occupied slot inside a normalized 2D {@link HTMLTableGrid}.
+ *
+ * @example
+ * ```ts
+ * import type { HTMLTableGridCell } from '@orkestrel/html'
+ *
+ * const cell: HTMLTableGridCell = {
+ *   node: { category: 'element', name: 'th', attributes: [], children: [] },
+ *   heading: true,
+ *   origin: true,
+ *   rowspan: 1,
+ *   colspan: 1,
+ * }
+ * ```
+ */
+export interface HTMLTableGridCell {
+	/** Holds the source `th` or `td` element filling this slot. */
+	readonly node: ElementNode
+	/** Reports whether the cell is a `th` or sits inside a `thead` section. */
+	readonly heading: boolean
+	/** Reports whether this `(row, column)` slot is the anchor where the cell originates. */
+	readonly origin: boolean
+	/** Holds the bounded vertical span count assigned to this cell. */
+	readonly rowspan: number
+	/** Holds the bounded horizontal span count assigned to this cell. */
+	readonly colspan: number
+}
+
+/**
+ * Represents a rectangular 2D table grid projected from an HTML `table` element with
+ * `colspan`, `rowspan`, hidden-node exclusion, and nested-table isolation resolved.
+ *
+ * @example
+ * ```ts
+ * import type { HTMLTableGrid } from '@orkestrel/html'
+ *
+ * const empty: HTMLTableGrid = { rows: [], columns: 0 }
+ * ```
+ */
+export interface HTMLTableGrid {
+	/** Holds each row padded to {@link HTMLTableGrid.columns} slots; unfilled holes stay `undefined`. */
+	readonly rows: ReadonlyArray<ReadonlyArray<HTMLTableGridCell | undefined>>
+	/** Holds the uniform column width across {@link HTMLTableGrid.rows}. */
+	readonly columns: number
 }
 
 /**

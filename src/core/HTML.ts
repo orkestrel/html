@@ -28,9 +28,9 @@ import {
 } from './constants.js'
 import {
 	extractRegion,
-	findAttribute,
 	foldNode,
 	matchesEmptyElement,
+	matchesHiddenElement,
 	mergeText,
 	pruneDocument,
 	reduceNodes,
@@ -298,8 +298,10 @@ export class HTML implements HTMLInterface {
 	 * and returns a new {@link HTML}.
 	 *
 	 * @remarks
-	 * The pipeline runs in this order: every `boilerplate` region and every element marked
-	 * `hidden` or `aria-hidden="true"` is dropped whole; the survivors are sanitized with the
+	 * The pipeline runs in this order: every `boilerplate` region and every hidden element
+	 * matched by {@link matchesHiddenElement} (`HIDDEN_ELEMENTS`, `hidden`,
+	 * `aria-hidden="true"`, or inline `style` `display:none` / `visibility:hidden`) is
+	 * dropped whole; the survivors are sanitized with the
 	 * defaults, because distilling narrows content and never widens the security floor; the
 	 * document is re-rooted at its single `main`, or failing that its single `article`, when
 	 * exactly one exists; everything outside `elements` is unwrapped to its children, with one
@@ -314,8 +316,9 @@ export class HTML implements HTMLInterface {
 	 * The result is a pruned {@link HTMLInterface}, never a string: rendering stays a
 	 * downstream choice, and distilling it again with the same options returns it unchanged.
 	 *
-	 * The `hidden` pass runs before the sanitize pass by necessity - `hidden` and
-	 * `aria-hidden` are outside `SAFE_ATTRIBUTES`, so sanitizing first would consume the
+	 * The hidden-element pass runs before the sanitize pass by necessity - `hidden`,
+	 * `aria-hidden`, and `style` are outside `SAFE_ATTRIBUTES`, and non-standard hidden
+	 * wrappers unwrap during `sanitize`, so sanitizing first would consume the
 	 * evidence that pass reads. Pruning more before the floor is applied can never admit
 	 * anything the floor would have refused.
 	 *
@@ -480,8 +483,7 @@ export class HTML implements HTMLInterface {
 		}
 		if (node.category !== 'element') return [node]
 		if (boilerplate.has(node.name.toLowerCase())) return []
-		if (findAttribute(node, 'hidden') !== undefined) return []
-		if (findAttribute(node, 'aria-hidden')?.trim().toLowerCase() === 'true') return []
+		if (matchesHiddenElement(node)) return []
 		return [
 			{
 				category: 'element',

@@ -7,6 +7,9 @@ import type {
 	HTMLStartTag,
 } from '@src/core'
 import {
+	HIDDEN_ELEMENTS,
+	HTML_MAX_COLSPAN,
+	HTML_MAX_ROWSPAN,
 	HTML_STANDARD_ELEMENTS,
 	MAX_DEPTH,
 	NAMED_ENTITIES,
@@ -20,6 +23,7 @@ import {
 	decodeEntities,
 	encodeAttribute,
 	encodeText,
+	extractHTMLTableGrid,
 	extractRegion,
 	findAttribute,
 	findOpenPosition,
@@ -30,6 +34,7 @@ import {
 	lowercaseASCII,
 	matchesBlockElement,
 	matchesEmptyElement,
+	matchesHiddenElement,
 	matchesHTML,
 	matchesLiteralElement,
 	matchesRawElement,
@@ -2525,5 +2530,192 @@ describe('tree pass membership', () => {
 		const digest = createHash('sha256').update(descriptions.join('\n')).digest('hex')
 		// Read on 41ace98, the 0.0.22 release record.
 		expect(digest).toBe('1ae4bba2e3467a9eefafc964c6855c44bd0b25798cf35fbb030458a49f301b75')
+	})
+})
+
+const THROWING_ELEMENT: ElementNode = {
+	category: 'element',
+	attributes: [],
+	children: [],
+	get name(): string {
+		throw new Error('throwing getter')
+	},
+}
+
+describe('matchesHiddenElement and extractHTMLTableGrid', () => {
+	it('identifies hidden containers, inline CSS hidden rules, negative controls, and throwing getters', () => {
+		expect(HIDDEN_ELEMENTS).toContain('ix:header')
+		expect(HIDDEN_ELEMENTS).toContain('ix:hidden')
+		expect(HTML_MAX_COLSPAN).toBe(32)
+		expect(HTML_MAX_ROWSPAN).toBe(64)
+
+		const samples = parseDocument(
+			'<ix:header>meta</ix:header>' +
+				'<IX:HIDDEN>upper-hidden</IX:HIDDEN>' +
+				'<div hidden>attr</div>' +
+				'<span aria-hidden=" TRUE ">aria</span>' +
+				'<span aria-hidden="false">visible-aria</span>' +
+				'<div style="color: red; display: none">css-none</div>' +
+				'<div STYLE="DISPLAY:NONE">upper-none</div>' +
+				'<div style="visibility: hidden !important">css-vis</div>' +
+				'<div style="VISIBILITY:HIDDEN">upper-vis</div>' +
+				'<div style="display: block">visible</div>' +
+				'<div style="display: inline">inline</div>' +
+				'<div style="display: none-something">custom</div>' +
+				'<div style="my-display: none">prefixed</div>' +
+				'<div>plain</div>',
+		).children
+		const matched = samples
+			.filter((node): node is ElementNode => node.category === 'element')
+			.map((element) => [element.name, matchesHiddenElement(element)] as const)
+		expect(matched).toEqual([
+			['ix:header', true],
+			['ix:hidden', true],
+			['div', true],
+			['span', true],
+			['span', false],
+			['div', true],
+			['div', true],
+			['div', true],
+			['div', true],
+			['div', false],
+			['div', false],
+			['div', false],
+			['div', false],
+			['div', false],
+		])
+
+		expect(matchesHiddenElement(THROWING_ELEMENT)).toBe(false)
+	})
+
+	it('expands colspan and rowspan into a rectangular grid with origin tracking', () => {
+		const document = parseDocument(
+			'<table>' +
+				'<caption>Table caption</caption>' +
+				'<thead>' +
+				'<tr><th rowspan="2">Metric</th><th colspan="2">Quarter</th></tr>' +
+				'<tr><th>Q1</th><th>Q2</th></tr>' +
+				'</thead>' +
+				'<tbody>' +
+				'<tr><td rowspan="2">North</td><td>10</td><td>20</td></tr>' +
+				'<tr><th>Total</th><td>25</td></tr>' +
+				'</tbody>' +
+				'</table>',
+		)
+		const table = document.children[0]
+		expect(table?.category).toBe('element')
+		if (table?.category !== 'element') throw new Error('Expected table element')
+
+		const grid = extractHTMLTableGrid(table)
+		expect(grid.columns).toBe(3)
+		expect(grid.rows.length).toBe(4)
+		expect(
+			grid.rows.map((row) =>
+				row.map((slot) =>
+					slot === undefined
+						? undefined
+						: {
+								text: renderText(slot.node).trim(),
+								heading: slot.heading,
+								origin: slot.origin,
+								rowspan: slot.rowspan,
+								colspan: slot.colspan,
+							},
+				),
+			),
+		).toEqual([
+			[
+				{ text: 'Metric', heading: true, origin: true, rowspan: 2, colspan: 1 },
+				{ text: 'Quarter', heading: true, origin: true, rowspan: 1, colspan: 2 },
+				{ text: 'Quarter', heading: true, origin: false, rowspan: 1, colspan: 2 },
+			],
+			[
+				{ text: 'Metric', heading: true, origin: false, rowspan: 2, colspan: 1 },
+				{ text: 'Q1', heading: true, origin: true, rowspan: 1, colspan: 1 },
+				{ text: 'Q2', heading: true, origin: true, rowspan: 1, colspan: 1 },
+			],
+			[
+				{ text: 'North', heading: false, origin: true, rowspan: 2, colspan: 1 },
+				{ text: '10', heading: false, origin: true, rowspan: 1, colspan: 1 },
+				{ text: '20', heading: false, origin: true, rowspan: 1, colspan: 1 },
+			],
+			[
+				{ text: 'North', heading: false, origin: false, rowspan: 2, colspan: 1 },
+				{ text: 'Total', heading: true, origin: true, rowspan: 1, colspan: 1 },
+				{ text: '25', heading: false, origin: true, rowspan: 1, colspan: 1 },
+			],
+		])
+	})
+
+	it('isolates nested tables, skips hidden rows/cells, pads ragged rows, and clamps huge spans safely', () => {
+		const document = parseDocument(
+			'<table>' +
+				'<tr style="display:none"><td>hidden-row</td></tr>' +
+				'<tr><th colspan="999" rowspan="999">Wide</th></tr>' +
+				'<tr><td>Outer</td><td hidden>Skip</td><table><tr><td>Inner</td></tr></table><td>End</td></tr>' +
+				'<tr><td colspan="0">A</td><td colspan="abc">B</td></tr>' +
+				'</table>',
+		)
+		const table = document.children[0]
+		expect(table?.category).toBe('element')
+		if (table?.category !== 'element') throw new Error('Expected table element')
+
+		const clamped = extractHTMLTableGrid(table, { colspan: 4, rowspan: 3 })
+		expect(clamped.columns).toBe(6)
+		expect(clamped.rows.length).toBe(3)
+		expect(renderText(clamped.rows[0]?.[0]?.node ?? document)).toBe('Wide')
+		expect(clamped.rows[0]?.[0]?.colspan).toBe(4)
+		expect(clamped.rows[0]?.[0]?.rowspan).toBe(3)
+		expect(clamped.rows[1]?.[0]?.origin).toBe(false)
+		expect(renderText(clamped.rows[1]?.[4]?.node ?? document)).toBe('Outer')
+		expect(renderText(clamped.rows[1]?.[5]?.node ?? document)).toBe('End')
+		expect(renderText(clamped.rows[2]?.[4]?.node ?? document)).toBe('A')
+		expect(renderText(clamped.rows[2]?.[5]?.node ?? document)).toBe('B')
+		expect(JSON.stringify(clamped)).not.toContain('hidden-row')
+		expect(JSON.stringify(clamped)).not.toContain('Skip')
+		expect(JSON.stringify(clamped)).not.toContain('Inner')
+
+		const defaultClamped = extractHTMLTableGrid(table)
+		expect(defaultClamped.rows[0]?.[0]?.colspan).toBe(HTML_MAX_COLSPAN)
+		expect(defaultClamped.rows[0]?.[0]?.rowspan).toBe(HTML_MAX_ROWSPAN)
+		expect(defaultClamped.rows.length).toBe(HTML_MAX_ROWSPAN)
+		expect(defaultClamped.rows[1]?.[HTML_MAX_COLSPAN + 2]).toBeUndefined()
+
+		expect(extractHTMLTableGrid(table, { colspan: 0 })).toEqual({ rows: [], columns: 0 })
+		expect(extractHTMLTableGrid(table, { rowspan: 0 })).toEqual({ rows: [], columns: 0 })
+		expect(extractHTMLTableGrid(table, { colspan: -1 })).toEqual({ rows: [], columns: 0 })
+		expect(extractHTMLTableGrid(table, { colspan: 1.5 })).toEqual({ rows: [], columns: 0 })
+	})
+
+	it('returns empty grids for non-tables, hidden tables, empty tables, and cycles and reads direct cells', () => {
+		const div = parseDocument('<div>not a table</div>').children[0]
+		const hiddenTable = parseDocument('<table hidden><tr><td>x</td></tr></table>').children[0]
+		const emptyTable = parseDocument('<table></table>').children[0]
+		const directTable = parseDocument('<table><td>Left</td><td>Right</td></table>').children[0]
+		if (
+			div?.category !== 'element' ||
+			hiddenTable?.category !== 'element' ||
+			emptyTable?.category !== 'element' ||
+			directTable?.category !== 'element'
+		) {
+			throw new Error('Expected element fixtures')
+		}
+
+		expect(extractHTMLTableGrid(div)).toEqual({ rows: [], columns: 0 })
+		expect(extractHTMLTableGrid(hiddenTable)).toEqual({ rows: [], columns: 0 })
+		expect(extractHTMLTableGrid(emptyTable)).toEqual({ rows: [], columns: 0 })
+
+		const directGrid = extractHTMLTableGrid(directTable)
+		expect(directGrid.columns).toBe(2)
+		expect(directGrid.rows.length).toBe(1)
+
+		const cyclicRow: ElementNode = { category: 'element', name: 'tr', attributes: [], children: [] }
+		const cyclicTable: ElementNode = {
+			category: 'element',
+			name: 'table',
+			attributes: [],
+			children: [cyclicRow, cyclicRow],
+		}
+		expect(extractHTMLTableGrid(cyclicTable)).toEqual({ rows: [], columns: 0 })
 	})
 })

@@ -982,6 +982,43 @@ export const BOILERPLATE_ELEMENTS: readonly string[] = Object.freeze([
 export const REGION_ELEMENTS: readonly string[] = Object.freeze(['main', 'article'])
 
 /**
+ * Lists hidden container element names matched alongside `hidden`, `aria-hidden="true"`, and
+ * inline `style` `display:none` / `visibility:hidden` attributes by {@link matchesHiddenElement}.
+ *
+ * @example
+ * ```ts
+ * import { HIDDEN_ELEMENTS } from '@orkestrel/html'
+ *
+ * HIDDEN_ELEMENTS.includes('ix:header') // true
+ * ```
+ */
+export const HIDDEN_ELEMENTS: readonly string[] = Object.freeze(['ix:header', 'ix:hidden'])
+
+/**
+ * Holds the default maximum horizontal span honored by {@link extractHTMLTableGrid}, `32`.
+ *
+ * @example
+ * ```ts
+ * import { HTML_MAX_COLSPAN } from '@orkestrel/html'
+ *
+ * HTML_MAX_COLSPAN // 32
+ * ```
+ */
+export const HTML_MAX_COLSPAN = 32
+
+/**
+ * Holds the default maximum vertical span honored by {@link extractHTMLTableGrid}, `64`.
+ *
+ * @example
+ * ```ts
+ * import { HTML_MAX_ROWSPAN } from '@orkestrel/html'
+ *
+ * HTML_MAX_ROWSPAN // 64
+ * ```
+ */
+export const HTML_MAX_ROWSPAN = 64
+
+/**
  * Holds the semicolon-terminated named character references from the WHATWG HTML set, keyed
  * by name without the leading `&` or trailing `;`.
  *

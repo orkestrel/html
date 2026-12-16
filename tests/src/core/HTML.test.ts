@@ -1545,3 +1545,21 @@ describe('script data states', () => {
 		expect(renderHTML(page.sanitize().sanitize().document)).toBe('<p>after</p>')
 	})
 })
+
+describe('HTML.distill - hidden container and inline style pruning', () => {
+	it('drops ix:header, ix:hidden, display:none, and visibility:hidden independently before sanitize', () => {
+		const page = new HTML(
+			'<ix:header><p>header 999</p></ix:header>' +
+				'<IX:HIDDEN><p>hidden 888</p></IX:HIDDEN>' +
+				'<div style="display: none"><p>hidden block</p></div>' +
+				'<span style="color:black; visibility: hidden">hidden inline</span>' +
+				'<div style="display: block"><p>Visible 42</p></div>',
+		)
+		expect(renderHTML(page.distill().document)).toBe(' <p>Visible 42</p> ')
+	})
+
+	it('prunes a hidden main container before sole-region re-rooting', () => {
+		const page = new HTML('<main style="display:none"><p>Secret</p></main><p>Shown</p>')
+		expect(renderHTML(page.distill().document)).toBe('<p>Shown</p>')
+	})
+})
