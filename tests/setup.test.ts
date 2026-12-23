@@ -48,6 +48,7 @@ import {
 	countHTMLLeaf,
 	countReachableHTMLNodes,
 	describeHTMLElements,
+	parseProvenanceOracle,
 	extractHTMLText,
 	hasAdjacentHTMLText,
 	hasRestatedHTMLOverflow,
@@ -58,6 +59,7 @@ import {
 	restoreCollectionMutation,
 	restoreHTMLPolicyCollections,
 	returnHTMLNonIterator,
+	scanDoctypeOracle,
 	throwHostileHTMLAccess,
 	TEST_SEED,
 	throwHostileHTMLGetter,
@@ -498,6 +500,26 @@ describe('setup - graph builders', () => {
 			`<head>${'<div>'.repeat(MAX_DEPTH)}a<p>b`,
 		].map((source) => matchesUncappedHTMLParse(source))
 		expect(readings).toEqual([true, true, false])
+	})
+
+	it('refuses a parse whose elements agree and whose words differ from the uncapped tree', () => {
+		// The 10 close tags leave the shortened run, so the hidden element stands above the cap there.
+		const source = `${'<div>'.repeat(MAX_DEPTH + 16)}${'</div>'.repeat(10)}<p hidden>x</p>y`
+		expect(describeHTMLElements(parseProvenance(source))).toBe(
+			describeHTMLElements(parseProvenanceOracle(source)),
+		)
+		expect(matchesUncappedHTMLParse(source)).toBe(false)
+	})
+
+	it('opens a doctype identifier only at its start in the doctype oracle', () => {
+		expect(scanDoctypeOracle('<!doctype html x"a>b">', 0)).toEqual({
+			node: { category: 'doctype', name: 'html' },
+			next: 19,
+		})
+		expect(scanDoctypeOracle(`<!doctype html PUBLIC "a>b"'c>d'>`, 0)).toEqual({
+			node: { category: 'doctype', name: 'html', public: 'a>b', system: 'c>d' },
+			next: 33,
+		})
 	})
 
 	it('describes the elements of a parse and leaves its text out', () => {

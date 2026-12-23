@@ -21,8 +21,8 @@ const attributesSmall = buildHTMLAttributeInput(96_000)
 const attributesLarge = buildHTMLAttributeInput(192_000)
 const mixedSmall = buildMixedHTMLInput(10_000)
 const mixedLarge = buildMixedHTMLInput(20_000)
-const quotedSmall = "<a '>'".repeat(6_000)
-const quotedLarge = "<a '>'".repeat(24_000)
+const quotedSmall = "<a b='>'".repeat(6_000)
+const quotedLarge = "<a b='>'".repeat(24_000)
 const overflowSmall = `${'<div>'.repeat(MAX_DEPTH)}${Array.from({ length: 2_000 }, (_, index) => `<t${index.toString(36)}>`).join('')}`
 const overflowLarge = `${'<div>'.repeat(MAX_DEPTH)}${Array.from({ length: 8_000 }, (_, index) => `<t${index.toString(36)}>`).join('')}`
 // Fixed runs with no warmup, so a quadratic arm finishes; at 4 times the input, linear reads near 4 and quadratic near 16.

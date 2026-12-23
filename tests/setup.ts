@@ -872,7 +872,9 @@ export function buildURLSafetyCorpus(): readonly URLSafetyCase[] {
 			source: ' /docs/page\n',
 			value: '/docs/page',
 		},
+		{ group: 'verbatim', name: 'edge C0 controls', source: '\u0001/x\u001f', value: '/x' },
 		{ group: 'verbatim', name: 'inner tab', source: 'a\tb.png', value: 'ab.png' },
+		{ group: 'verbatim', name: 'inner line feed', source: 'a\nb.png', value: 'ab.png' },
 		{ group: 'verbatim', name: 'inner carriage return', source: 'a\rb.png', value: 'ab.png' },
 	]
 }
@@ -2657,7 +2659,7 @@ export function decodeEntitiesOracle(value: string): string {
 
 // ── scanAttributes oracle (bec4eac) ──────────────────────────────────────────
 
-/** Reproduces the bec4eac `scanAttributes`, one reduce step per character, except that it reads on past a solidus. */
+/** Reproduces the bec4eac `scanAttributes`, one reduce step per character, except that it reads on past a solidus and drops a malformed attribute whole. */
 export function scanAttributesOracle(source: string): readonly HTMLAttribute[] {
 	const attributes: HTMLAttribute[] = []
 	const names = new Map<string, number>()
@@ -2667,13 +2669,11 @@ export function scanAttributesOracle(source: string): readonly HTMLAttribute[] {
 			HTML_WHITESPACE.includes(source[index] ?? ''),
 		)
 		if (start >= source.length) return source.length
-		const end = scanHTMLIndexOracle(start, source.length, (index) => {
+		if (['/', '>'].includes(source[start] ?? '')) return start + 1
+		const end = scanHTMLIndexOracle(start + 1, source.length, (index) => {
 			const character = source[index] ?? ''
-			return (
-				!HTML_WHITESPACE.includes(character) && !['=', '/', '"', "'", '<', '>'].includes(character)
-			)
+			return !HTML_WHITESPACE.includes(character) && !['=', '/', '>'].includes(character)
 		})
-		if (end === start) return start + 1
 		const name = lowercaseASCIIOracle(source.slice(start, end))
 		const boundary = scanHTMLIndexOracle(end, source.length, (index) =>
 			HTML_WHITESPACE.includes(source[index] ?? ''),
@@ -2696,7 +2696,7 @@ export function scanAttributesOracle(source: string): readonly HTMLAttribute[] {
 			assigned && (quoted ? finish < source.length : finish > content)
 				? decodeEntitiesOracle(source.slice(content, finish))
 				: undefined
-		if (!names.has(name)) {
+		if (!['=', '"', "'", '<'].some((character) => name.includes(character)) && !names.has(name)) {
 			names.set(name, start)
 			attributes.push(value === undefined ? { name } : { name, value })
 		}
@@ -2849,7 +2849,7 @@ export function parseStartTagOracle(html: string, offset: number): HTMLStartTag 
 
 // ── scanTag oracle (bec4eac) ─────────────────────────────────────────────────
 
-/** Reproduces the bec4eac `scanTag`, one part object per character. */
+/** Reproduces the bec4eac `scanTag`, one part object per attribute, except that a quotation mark opens a value only after `=` and optional white space. */
 export function scanTagOracle(html: string, offset: number): HTMLTag | undefined {
 	if (html[offset] !== '<') return undefined
 	const final = html[offset + 1] === '/'
@@ -2888,18 +2888,30 @@ export function scanTagOracle(html: string, offset: number): HTMLTag | undefined
 				next: index + 1,
 			}
 		}
-		if (character !== '"' && character !== "'") {
-			parts.push({ next: index + 1, value: html[index] ?? '' })
+		const pattern = /[\t\n\f\r /]+|[^\t\n\f\r />][^\t\n\f\r />=]*(?:[\t\n\f\r ]*(=)[\t\n\f\r ]*)?/y
+		pattern.lastIndex = index
+		const [text = '', assigned] = pattern.exec(html) ?? []
+		const valueStart = index + text.length
+		const quote = assigned === undefined ? undefined : html[valueStart]
+		if (quote !== '"' && quote !== "'") {
+			const next =
+				assigned === undefined
+					? valueStart
+					: scanHTMLIndexOracle(valueStart, html.length, (position) => {
+							const value = html[position] ?? ''
+							return value !== '>' && !HTML_WHITESPACE.includes(value)
+						})
+			parts.push({ next, value: html.slice(index, next) })
 			continue
 		}
-		const end = scanHTMLIndexOracle(index + 1, html.length, (position) => {
-			return html[position] !== character && html[position] !== '<'
+		const end = scanHTMLIndexOracle(valueStart + 1, html.length, (position) => {
+			return html[position] !== quote && html[position] !== '<'
 		})
-		if (html[end] === character) {
+		if (html[end] === quote) {
 			parts.push({ next: end + 1, value: html.slice(index, end + 1) })
 			continue
 		}
-		const first = html.indexOf('>', index + 1)
+		const first = html.indexOf('>', valueStart + 1)
 		const recovery =
 			first >= 0 && first < end
 				? first
@@ -2917,7 +2929,7 @@ export function scanTagOracle(html: string, offset: number): HTMLTag | undefined
 
 // ── scanDoctype oracle (bec4eac) ─────────────────────────────────────────────
 
-/** Reproduces the bec4eac `scanDoctype`, which skips a `>` inside a quoted identifier. */
+/** Reproduces the bec4eac `scanDoctype`, which skips a `>` inside a quoted identifier, except that a quotation mark opens only where an identifier starts. */
 export function scanDoctypeOracle(html: string, offset: number): HTMLScan<DoctypeNode> | undefined {
 	if (!isInteger(offset) || lowercaseASCIIOracle(html.slice(offset, offset + 9)) !== '<!doctype') {
 		return undefined
@@ -2931,7 +2943,13 @@ export function scanDoctypeOracle(html: string, offset: number): HTMLScan<Doctyp
 		const quote = steps.at(-1)?.quote
 		const character = match[0]
 		if (quote === undefined && character === '>') return true
-		const opener = character === '"' || character === "'" ? character : undefined
+		const opener =
+			(character === '"' || character === "'") &&
+			/^[\t\n\f\r ]+[^\t\n\f\r ]+[\t\n\f\r ]+(?:system|public(?:[\t\n\f\r ]*(?:"[^"]*"|'[^']*'))?)[\t\n\f\r ]*$/i.test(
+				steps.map((step) => step.value).join(''),
+			)
+				? character
+				: undefined
 		const following = quote === undefined ? opener : character === quote ? undefined : quote
 		steps.push({ value: character, quote: following })
 		return false
@@ -3387,8 +3405,8 @@ export function isHTMLRecoveryTrigger(source: string): boolean {
 
 /**
  * Builds seeded start- and close-tag sequences over the `IMPLIED_CLOSERS` keys, their closers,
- * their `IMPLIED_BARRIERS` rows, and `RAW_ELEMENTS`, each tag followed by text, with every second
- * sequence nested beneath enough `div` elements to reach depth overflow.
+ * their `IMPLIED_BARRIERS` rows, `RAW_ELEMENTS`, and five void names, each tag followed by text,
+ * with every second sequence nested beneath enough `div` elements to reach depth overflow.
  *
  * @param count - The number of sequences
  * @param seed - The generator seed
@@ -3400,6 +3418,7 @@ export function buildHTMLImpliedSources(count: number, seed: number): readonly s
 			...Object.entries(IMPLIED_CLOSERS).flatMap(([open, closers]) => [open, ...closers]),
 			...Object.values(IMPLIED_BARRIERS).flat(),
 			...RAW_ELEMENTS,
+			...['basefont', 'bgsound', 'frame', 'keygen', 'param'],
 		]),
 	]
 	const random = seededRandom(seed)
@@ -3478,7 +3497,7 @@ export function hasRestatedHTMLOverflow(document: HTMLDocument): boolean {
  */
 export function buildHTMLOverflowSources(count: number, seed: number): readonly string[] {
 	const units = [
-		...['b', 'i', 'p', 'section', 'li', 'svg', 'button', 'template'].flatMap((name) => [
+		...['b', 'i', 'p', 'section', 'li', 'td', 'tr', 'svg', 'button', 'template'].flatMap((name) => [
 			`<${name}>`,
 			`</${name}>`,
 		]),
@@ -3658,7 +3677,7 @@ export function findHTMLAncestors(
 
 /**
  * Reads the head state an ancestor path implies: `closed` without a `head`, `barred` when a
- * `template` or `noframes` sits inside the deepest `head`, and `open` otherwise.
+ * `template` sits inside the deepest `head`, and `open` otherwise.
  *
  * @param path - Ancestor element names, outermost first
  * @returns The head state
@@ -3666,7 +3685,7 @@ export function findHTMLAncestors(
 export function readHTMLHeadState(path: readonly string[]): string {
 	const head = path.lastIndexOf('head')
 	if (head < 0) return 'closed'
-	const barrier = Math.max(path.lastIndexOf('template'), path.lastIndexOf('noframes'))
+	const barrier = path.lastIndexOf('template')
 	return barrier > head ? 'barred' : 'open'
 }
 
@@ -3679,7 +3698,7 @@ export function readHTMLHeadState(path: readonly string[]): string {
  */
 export function readHTMLPlacement(path: readonly string[]): string {
 	const head = path.lastIndexOf('head')
-	const barrier = Math.max(path.lastIndexOf('template'), path.lastIndexOf('noframes'))
+	const barrier = path.lastIndexOf('template')
 	if (barrier >= 0 && barrier > head && head >= 0) return 'barrier'
 	return head >= 0 ? 'head' : 'after'
 }

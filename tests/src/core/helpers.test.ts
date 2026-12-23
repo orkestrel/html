@@ -38,6 +38,7 @@ import {
 	matchesEmptyElement,
 	matchesHiddenElement,
 	matchesHTML,
+	matchesLineElement,
 	matchesLiteralElement,
 	matchesRawElement,
 	matchesRefusedElement,
@@ -468,6 +469,11 @@ describe('element and URL predicates', () => {
 		expect(matchesLiteralElement('style')).toBe(false)
 		expect(matchesBlockElement('ARTICLE')).toBe(true)
 		expect(matchesBlockElement('span')).toBe(false)
+		expect(['BR', 'p', 'table', 'tr', 'TD', 'th', 'span'].filter(matchesLineElement)).toEqual([
+			'BR',
+			'p',
+			'table',
+		])
 	})
 
 	it('recognizes an element with no children', () => {
@@ -621,6 +627,52 @@ describe('scanning pieces', () => {
 			expect(scanAttributes(source)).toEqual(attributes)
 		},
 	)
+
+	it.for([
+		['/ =hidden', []],
+		[' =style=x style=display:none', [{ name: 'style', value: 'display:none' }]],
+		[' style" style="display:none"', [{ name: 'style', value: 'display:none' }]],
+		[' ="a b" c', [{ name: 'c' }]],
+		[` a<b = 'hidden' c`, [{ name: 'c' }]],
+	] as const)(
+		'`scanAttributes` drops a malformed attribute whole in %j',
+		([source, attributes]) => {
+			expect(scanAttributes(source)).toEqual(attributes)
+		},
+	)
+
+	it.for([`<p a" b="x>y">VISIBLE</p>`, `<p a' b='x>y'>VISIBLE</p>`])(
+		'opens a value only at its start in %s',
+		(source) => {
+			expect(parseStartTag(source, 0)).toBeUndefined()
+			expect(parseDocument(source).children).toEqual([
+				{
+					category: 'element',
+					name: 'p',
+					attributes: [{ name: 'b', value: 'x>y' }],
+					children: [{ category: 'text', value: 'VISIBLE' }],
+				},
+			])
+		},
+	)
+
+	it('opens a value only at its start in a close tag', () => {
+		expect(scanTag('</p a" b="x>y">', 0)).toEqual({
+			name: 'p',
+			attributes: [],
+			final: true,
+			next: 15,
+		})
+		expect(parseDocument('<p>a</p a" b="x>y">VISIBLE').children).toEqual([
+			{
+				category: 'element',
+				name: 'p',
+				attributes: [],
+				children: [{ category: 'text', value: 'a' }],
+			},
+			{ category: 'text', value: 'VISIBLE' },
+		])
+	})
 
 	it('`scanAttributes` minimizes an unterminated quoted value', () => {
 		expect(scanAttributes(' title="unterminated')).toEqual([{ name: 'title' }])
@@ -1143,6 +1195,17 @@ describe('sanitizeURL — laws over every string of up to 4 URL tokens', () => {
 })
 
 describe('sanitizeAttributes', () => {
+	it.for(['background', 'longdesc'])('judges the address of an allowed `%s` attribute', (name) => {
+		const outputs = ['javascript:alert(1)', '//evil.test/x', '/kept'].map((value) =>
+			sanitizeAttributes(
+				{ category: 'element', name: 'td', attributes: [{ name, value }], children: [] },
+				[name],
+				SAFE_URL_SCHEMES,
+			),
+		)
+		expect(outputs).toEqual([[], [], [{ name, value: '/kept' }]])
+	})
+
 	it('keeps and normalizes only the closed table-cell alignment values', () => {
 		const cases = [
 			{ source: 'left', value: 'left' },
@@ -1511,6 +1574,35 @@ describe('extractRegion', () => {
 			],
 		})
 	})
+
+	it('counts a nested document as a level', () => {
+		const inner = buildNestedHTMLDocument(40, parseDocument('<main>x</main>').children)
+		const document = buildNestedHTMLDocument(40, [inner])
+		const [rooted, derivations] = extractRegion(document, ['main'])
+		expect(rooted).toBe(document)
+		expect(derivations.size).toBe(0)
+	})
+
+	it('reads alternating elements and nested documents in time linear in their levels', () => {
+		const [small = 0, large = 0] = [5_000, 20_000].map((levels) => {
+			const document = Array.from({ length: levels }).reduce<HTMLDocument>(
+				(inner) => ({
+					category: 'document',
+					children: [{ category: 'element', name: 'div', attributes: [], children: [inner] }],
+				}),
+				{ category: 'document', children: [] },
+			)
+			const times = Array.from({ length: 5 }, () => {
+				const start = performance.now()
+				const [rooted] = extractRegion(document, ['main'])
+				const elapsed = performance.now() - start
+				expect(rooted).toBe(document)
+				return elapsed
+			})
+			return Math.min(...times)
+		})
+		expect(large / small).toBeLessThan(10)
+	}, 60_000)
 
 	it('answers every corpus document and region name as the bec4eac form does', () => {
 		const names = [...REGION_ELEMENTS, 'p', 'div', 'span', 'li', 'td']
@@ -2836,6 +2928,22 @@ describe('one pass past the depth cap', () => {
 			expect(renderText(pruneDocument(document, (node) => [node])[0])).toBe(text)
 		},
 	)
+
+	it('writes no boundary of a hidden block met above the cap and again past it', () => {
+		const [shared] = parseDocument('<p hidden>w1</p>').children
+		if (shared === undefined) throw new Error('expected p')
+		const deep = buildNestedHTMLDocument(MAX_DEPTH, [
+			{ category: 'text', value: 'one' },
+			shared,
+			{ category: 'text', value: 'two' },
+		])
+		const document: HTMLDocument = { category: 'document', children: [shared, ...deep.children] }
+		expect([
+			renderHTML(document).includes('<div>onetwo</div>'),
+			renderText(document),
+			renderHTML(pruneDocument(document, (node) => [node])[0]).includes('<div>onetwo</div>'),
+		]).toEqual([true, 'w1\nonetwo', true])
+	})
 
 	it('hands a prune handler nothing for an element past the cap that holds no word and no boundary', () => {
 		const seen: HTMLNode[] = []

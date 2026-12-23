@@ -283,6 +283,29 @@ export function matchesBlockElement(name: string): boolean {
 }
 
 /**
+ * Determines whether an element name puts a line boundary at both of its edges - `br`, or a
+ * `BLOCK_ELEMENTS` member other than `tr`, `td`, and `th`.
+ *
+ * @param name - The element name
+ * @returns True if {@link renderText} writes a line break at the element's edges; false otherwise
+ *
+ * @example
+ * ```ts
+ * import { matchesLineElement } from '@orkestrel/html'
+ *
+ * matchesLineElement('p') // true
+ * matchesLineElement('td') // false
+ * ```
+ */
+export function matchesLineElement(name: string): boolean {
+	const folded = name.toLowerCase()
+	return (
+		folded === 'br' ||
+		(folded !== 'tr' && !TABLE_CELL_ELEMENTS.includes(folded) && BLOCK_ELEMENTS.includes(folded))
+	)
+}
+
+/**
  * Checks whether an element has no child nodes - the predicate the distill pass consults
  * before dropping an empty element that is not void, `td`, or `th`.
  *
@@ -641,7 +664,8 @@ export function decodeEntities(value: string): string {
  *
  * @remarks
  * An unterminated quoted value minimizes to an absent value rather than to invented text, and
- * a solidus between attributes separates them.
+ * a solidus between attributes separates them. An attribute whose name starts with `=` or holds a
+ * quotation mark or `<` is dropped with its value.
  * When the segment holds more distinct names than the host holds in one collection, the scan
  * ends at the first name the host refuses, so the list keeps the attributes read before it.
  *
@@ -665,21 +689,22 @@ export function scanAttributes(source: string): readonly HTMLAttribute[] {
 			return code === 32 || (code >= 9 && code <= 13 && code !== 11)
 		})
 		if (start >= source.length) break
-		const end = scanHTMLIndex(start, source.length, (position) => {
+		const initial = source.charCodeAt(start)
+		if (initial === 47 || initial === 62) {
+			next = start + 1
+			continue
+		}
+		// The first character always belongs to the name, so a `=` there starts one.
+		const end = scanHTMLIndex(start + 1, source.length, (position) => {
 			const code = source.charCodeAt(position)
 			return !(
 				code === 32 ||
 				(code >= 9 && code <= 13 && code !== 11) ||
-				code === 34 ||
-				code === 39 ||
 				code === 47 ||
-				(code >= 60 && code <= 62)
+				code === 61 ||
+				code === 62
 			)
 		})
-		if (end === start) {
-			next = start + 1
-			continue
-		}
 		const name = lowercaseASCII(source.slice(start, end))
 		const boundary = scanHTMLIndex(end, source.length, (position) => {
 			const code = source.charCodeAt(position)
@@ -707,7 +732,7 @@ export function scanAttributes(source: string): readonly HTMLAttribute[] {
 			assigned && (quoted ? finish < source.length : finish > content)
 				? decodeEntities(source.slice(content, finish))
 				: undefined
-		if (!names.has(name)) {
+		if (!/["'<=]/.test(name) && !names.has(name)) {
 			if (!attempt(() => names.add(name)).success) break
 			attributes.push(value === undefined ? { name } : { name, value })
 		}
@@ -872,6 +897,8 @@ export function scanTag(html: string, offset: number): HTMLTag | undefined {
 	const name = lowercaseASCII(html.slice(start, attributesStart))
 	let quote = 0
 	let quoteStart = attributesStart
+	// Names the place outside a quoted value: between attributes, in or after a name, before or in a bare value.
+	let place: 'between' | 'name' | 'after' | 'value' | 'bare' = 'between'
 	for (let index = attributesStart; index < html.length; index += 1) {
 		const code = html.charCodeAt(index)
 		if (quote === 0 && code === 62) {
@@ -890,13 +917,24 @@ export function scanTag(html: string, offset: number): HTMLTag | undefined {
 					: source
 			return { name, attributes: scanAttributes(attributes), final, next: index + 1 }
 		}
-		if (quote === 0 && (code === 34 || code === 39)) {
+		if (quote !== 0) {
+			if (code === 60) break
+			if (code === quote) {
+				quote = 0
+				place = 'between'
+			}
+		} else if (place === 'value' && (code === 34 || code === 39)) {
 			quote = code
 			quoteStart = index
-		} else if (code === quote) {
-			quote = 0
-		} else if (quote !== 0 && code === 60) {
-			break
+		} else if (code === 32 || (code >= 9 && code <= 13 && code !== 11)) {
+			if (place === 'name') place = 'after'
+			else if (place === 'bare') place = 'between'
+		} else if (place === 'value' || place === 'bare') {
+			place = 'bare'
+		} else if (code === 47) {
+			place = 'between'
+		} else {
+			place = code === 61 && place !== 'between' ? 'value' : 'name'
 		}
 	}
 	if (quote === 0) return undefined
@@ -1597,8 +1635,8 @@ export function renderOverflow(
  *
  * @param node - The node or document to serialize
  * @returns Canonical HTML, or `''` if a malformed value prevents serialization, the output
- * passes the host's string length, or the walk reaches more documents and elements than the
- * host holds in one collection
+ * passes the host's string length, or the walk expands more documents and elements than the
+ * host holds in one collection, where `RAW_ELEMENTS` members are never expanded
  *
  * @example
  * ```ts
@@ -1691,12 +1729,8 @@ export function renderText(node: HTMLNode): string {
 			if (frame === undefined) continue
 			const current = frame.node
 			if (frame.final) {
-				if (current.category === 'element') {
-					const name = current.name.toLowerCase()
-					const tableRole = name === 'tr' || TABLE_CELL_ELEMENTS.includes(name)
-					if (!tableRole && (BLOCK_ELEMENTS.includes(name) || name === 'br')) {
-						segments.push({ value: '\n', mode: 'normal' })
-					}
+				if (current.category === 'element' && matchesLineElement(current.name)) {
+					segments.push({ value: '\n', mode: 'normal' })
 				}
 				continue
 			}
@@ -1733,12 +1767,8 @@ export function renderText(node: HTMLNode): string {
 				if (rows.has(frame.parent)) segments.push({ value: '\t', mode: 'cell' })
 				else rows.add(frame.parent)
 			}
-			const boundary =
-				name !== undefined &&
-				name !== 'tr' &&
-				!TABLE_CELL_ELEMENTS.includes(name) &&
-				(BLOCK_ELEMENTS.includes(name) || name === 'br')
-			if (boundary) segments.push({ value: '\n', mode: 'normal' })
+			if (name !== undefined && matchesLineElement(name))
+				segments.push({ value: '\n', mode: 'normal' })
 			stack.push({
 				node: current,
 				depth: frame.depth,
@@ -1821,7 +1851,7 @@ export function renderText(node: HTMLNode): string {
  * @param step - Combines a node with its children's results; `undefined` for an unexpanded
  * container
  * @returns The root's step result
- * @throws {RangeError} Thrown when the walk reaches more documents and elements than the
+ * @throws {RangeError} Thrown when the walk expands more documents and elements than the
  * host holds in one collection
  *
  * @example
@@ -2187,8 +2217,7 @@ export function extractRegion(
 		const elements = reduceNodes<number, readonly ElementNode[]>(
 			document,
 			-1,
-			(current, depth) =>
-				current.category === 'document' ? 0 : depth < MAX_DEPTH ? depth + 1 : undefined,
+			(_current, depth) => (depth < MAX_DEPTH ? depth + 1 : undefined),
 			(current, _depth, found) => [
 				...(current.category === 'element' ? [current] : []),
 				...(found ?? []).flat(),

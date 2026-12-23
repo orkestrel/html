@@ -237,8 +237,6 @@ describe('behavioral collection invariants', () => {
 			'applet',
 			'article',
 			'aside',
-			'basefont',
-			'bgsound',
 			'blockquote',
 			'body',
 			'button',
@@ -255,7 +253,6 @@ describe('behavioral collection invariants', () => {
 			'figure',
 			'footer',
 			'form',
-			'frame',
 			'frameset',
 			'h1',
 			'h2',
@@ -267,7 +264,6 @@ describe('behavioral collection invariants', () => {
 			'header',
 			'hgroup',
 			'html',
-			'keygen',
 			'listing',
 			'main',
 			'marquee',
@@ -276,7 +272,6 @@ describe('behavioral collection invariants', () => {
 			'noscript',
 			'object',
 			'ol',
-			'param',
 			'plaintext',
 			'pre',
 			'search',
@@ -297,8 +292,6 @@ describe('behavioral collection invariants', () => {
 			'applet',
 			'article',
 			'aside',
-			'basefont',
-			'bgsound',
 			'blockquote',
 			'body',
 			'button',
@@ -313,7 +306,6 @@ describe('behavioral collection invariants', () => {
 			'figure',
 			'footer',
 			'form',
-			'frame',
 			'frameset',
 			'h1',
 			'h2',
@@ -325,7 +317,6 @@ describe('behavioral collection invariants', () => {
 			'header',
 			'hgroup',
 			'html',
-			'keygen',
 			'li',
 			'listing',
 			'main',
@@ -335,7 +326,6 @@ describe('behavioral collection invariants', () => {
 			'noscript',
 			'object',
 			'ol',
-			'param',
 			'plaintext',
 			'pre',
 			'search',
@@ -362,11 +352,11 @@ describe('behavioral collection invariants', () => {
 		}
 	})
 
-	it('lists no raw or literal element as a scope barrier', () => {
-		const swallowed = [...RAW_ELEMENTS, ...LITERAL_ELEMENTS]
+	it('lists no raw, literal, or void element as a scope barrier', () => {
+		const unstacked = [...RAW_ELEMENTS, ...LITERAL_ELEMENTS, ...VOID_ELEMENTS]
 		expect(
 			Object.entries(IMPLIED_BARRIERS).flatMap(([open, barriers]) =>
-				barriers.filter((name) => swallowed.includes(name)).map((name) => `${open}/${name}`),
+				barriers.filter((name) => unstacked.includes(name)).map((name) => `${open}/${name}`),
 			),
 		).toEqual([])
 	})

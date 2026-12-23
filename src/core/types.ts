@@ -568,8 +568,8 @@ export type HTMLTextMode = 'normal' | 'preserved' | 'cell' | 'row'
  *   `title` never becomes body text;
  * - every case-insensitive `on*` handler attribute is removed, as are `style`, `srcdoc`,
  *   `xmlns`, and every name holding `:`;
- * - a `URL_ATTRIBUTES` value is judged entity-decoded and without whitespace and control
- *   characters, and `javascript:`, `data:`, `vbscript:`,
+ * - a `URL_ATTRIBUTES` value is judged entity-decoded and without ASCII white space and
+ *   control characters, and `javascript:`, `data:`, `vbscript:`,
  *   `file:`, and the protocol-relative forms (`//`, `\\`, `/\`, `\/`) are refused whatever
  *   `schemes` says - only a relative URL or an allowed scheme survives, a value that
  *   does not is removed rather than emptied, and a kept value loses only the edge characters,

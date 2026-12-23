@@ -691,7 +691,7 @@ describe('parseProvenance differential against the bec4eac walk', () => {
 				describeHTMLParse(parseProvenance(source)) !==
 					describeHTMLParse(parseProvenanceOracle(source)),
 		)
-		expect(restated).toHaveLength(582)
+		expect(restated).toHaveLength(556)
 		expect(mismatches).toEqual([])
 		expect(
 			restated
@@ -719,7 +719,7 @@ describe('parseProvenance differential against the bec4eac walk', () => {
 	})
 
 	it('answers the quoted-`>` shape as the oracle does after the first failed tag scan', () => {
-		for (const unit of ["<a '>'", '<a ">"', "<b '>'x<i>", "<p '>'<br>"]) {
+		for (const unit of ["<a '>'", '<a ">"', "<b '>'x<i>", "<p '>'<br>", '<a b=">"']) {
 			const source = unit.repeat(200)
 			expect(describeHTMLParse(parseProvenance(source))).toBe(
 				describeHTMLParse(parseProvenanceOracle(source)),
@@ -761,15 +761,17 @@ describe('parseProvenance differential against 0.0.22', () => {
 			const covered = walkNodes(document).every((node) => spans.has(node))
 			return bare && covered ? [] : [seed]
 		})
-		// 0.0.22 ends a tag's attributes at a solidus, so a tag that names an attribute after one is left out.
-		const compared = sources.filter((source) => !/<[a-z][^>]*\/[^>]*[^\s/>][^>]*>/.test(source))
+		// 0.0.22 ends a tag's attributes at a solidus and starts a name after a `<`, so a tag that holds either is left out.
+		const compared = sources.filter(
+			(source) => !/<[a-z][^>]*(?:\/[^>]*[^\s/>]|<)[^>]*>/.test(source),
+		)
 		const digest = createHash('sha256')
 			.update(compared.map((source) => describeHTMLParse(parseProvenance(source))).join('\n'))
 			.digest('hex')
 		expect(mismatches).toEqual([])
 		expect({ count: compared.length, digest }).toEqual({
-			count: 1966,
-			digest: '3105e5b909d0331880fa4aa983a1de8226c9e804e08a84f3e666638bf6664490',
+			count: 1936,
+			digest: '40ddfe3cfa28475e61c7089319fdd336c12d2e8052dc9508c6937704e5e36f25',
 		})
 	})
 })
@@ -984,7 +986,7 @@ describe('parsers.md decision and transition matrix', () => {
 		expect(
 			scanMatrixSpoken(PARSERS_MATRIX, [
 				[/\bhead\b/i, ['scope', 'from', 'event']],
-				[/template|noframes/i, ['from', 'event']],
+				[/template/i, ['from', 'event']],
 				[/newline/i, ['lead']],
 			]),
 		).toEqual([])

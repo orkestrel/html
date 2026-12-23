@@ -1566,6 +1566,18 @@ describe('content past the deepest parsed level', () => {
 		},
 	)
 
+	it.for([
+		['<p/ =hidden>VISIBLE</p>', 'VISIBLE'],
+		['<p =style=x style=display:none>SECRET</p>', ''],
+		['<p style" style="display:none">SECRET</p>', ''],
+	] as const)('reads no second attribute from a malformed one in %s', ([source, text]) => {
+		expect(renderText(new HTML(source).distill().document)).toBe(text)
+		const page = new HTML(buildNestedHTMLSource(MAX_DEPTH, source))
+		expect(
+			[page, page.sanitize(), page.distill()].map(({ document }) => renderText(document)),
+		).toEqual([text, text, text])
+	})
+
 	it('refuses the address of an `href` after a solidus', () => {
 		const page = new HTML('<a / href="javascript:x">y</a>')
 		expect(renderHTML(page.document)).toBe('<a href="javascript:x">y</a>')
@@ -1609,6 +1621,14 @@ describe('content past the deepest parsed level', () => {
 			text: 'one two three',
 		},
 		{ tail: '<p>one<b>two<br></b></p>three', parsed: '<p>onetwo</p>three', text: 'onetwo\nthree' },
+		{ tail: '<td>a<br></td>b', parsed: '<td>a </td>b', text: 'a b' },
+		{ tail: 'one<td><p>two</p></td>', parsed: 'one<td> two </td>', text: 'one two' },
+		{ tail: '<th>a<br></th>b', parsed: '<th>a </th>b', text: 'a b' },
+		{
+			tail: 'one<tr><td>two</td></tr>three',
+			parsed: 'one<tr> two </tr>three',
+			text: 'one two three',
+		},
 	])(
 		'keeps the word boundary at the edges of a level-64 element in $tail',
 		({ tail, parsed, text }) => {
@@ -1675,6 +1695,27 @@ describe('content past the deepest parsed level', () => {
 		})
 		expect(names).toEqual(Array.from({ length: MAX_DEPTH }, () => 'div'))
 	})
+
+	it('traces a chain of derivations longer than the call stack', () => {
+		const texts = Array.from({ length: 12_000 }, (_, index): HTMLNode => ({
+			category: 'text',
+			value: `${index}`,
+		}))
+		const next = new Map(texts.map((text, index) => [text, texts[index + 1]]))
+		const page = new HTML('<div>x</div>')
+		const first = page.map((node) =>
+			node.category === 'document'
+				? { category: 'document', children: [...node.children, ...texts] }
+				: node,
+		)
+		const second = first.map((node) =>
+			next.has(node) ? (next.get(node) ?? { category: 'text', value: 'last' }) : node,
+		)
+		const [div] = page.document.children
+		if (div === undefined) throw new Error('expected div')
+		expect(second.document.children[0]).toBe(div)
+		expect(second.span(div)).toEqual({ start: 0, end: 12 })
+	}, 60_000)
 
 	it('counts a nested document as a level in a span trace', () => {
 		const page = new HTML(buildNestedHTMLSource(40, '<button>SECRET</button>'))
@@ -1816,6 +1857,22 @@ describe('content past the deepest parsed level', () => {
 		)
 		const widened = pixel.sanitize({ attributes: [...SAFE_ATTRIBUTES, 'src'] })
 		expect(renderHTML(widened.document).includes('tracker.example.test')).toBe(image)
+	})
+})
+
+describe('raw text beneath foreign content', () => {
+	it.for(['<svg><xmp></svg><p>VISIBLE</p>', '<svg><style></svg><p>VISIBLE</p>'])(
+		'reads no text after a raw element without its own close tag in %s',
+		(source) => {
+			const page = new HTML(source)
+			expect(renderText(page.document)).toBe('')
+			expect(page.sanitize().document.children).toEqual([])
+		},
+	)
+
+	it('renders an encoded tag of an `xmp` body beneath `svg` unchanged', () => {
+		const source = '<svg><xmp>&lt;img src=x onerror=alert(1)></xmp></svg>'
+		expect(renderHTML(parseDocument(source))).toBe(source)
 	})
 })
 

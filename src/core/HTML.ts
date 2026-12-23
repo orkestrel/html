@@ -411,23 +411,26 @@ export class HTML implements HTMLInterface {
 				(current, _depth, found) => [current, ...(found ?? []).flat()],
 			).flatMap((node): ReadonlyArray<readonly [HTMLNode, HTMLSpan]> => {
 				const source = derivations.has(node) ? derivations.get(node) : node
-				const span = this.#traceSpan(source, spans, derivations, new Set())
+				const span = this.#traceSpan(source, spans, derivations)
 				return span === undefined ? [] : [[node, span]]
 			}),
 		)
 	}
 
+	// Iterates the set it extends, so a visited node adds nothing and ends the walk.
 	#traceSpan(
 		source: HTMLNode | undefined,
 		spans: ReadonlyMap<HTMLNode, HTMLSpan>,
 		derivations: ReadonlyMap<HTMLNode, HTMLNode | undefined>,
-		visited: Set<HTMLNode>,
 	): HTMLSpan | undefined {
-		if (source === undefined || visited.has(source)) return undefined
-		visited.add(source)
-		return (
-			spans.get(source) ?? this.#traceSpan(derivations.get(source), spans, derivations, visited)
-		)
+		const visited = new Set([source])
+		for (const node of visited) {
+			if (node === undefined) return undefined
+			const span = spans.get(node)
+			if (span !== undefined) return span
+			visited.add(derivations.get(node))
+		}
+		return undefined
 	}
 
 	// Collects every node beneath a `pre` or `code` element that `elements` keeps; a nested one is already a member.

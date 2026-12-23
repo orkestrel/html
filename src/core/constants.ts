@@ -431,8 +431,6 @@ export const IMPLIED_BARRIERS: Readonly<Record<string, readonly string[]>> = Obj
 		'applet',
 		'article',
 		'aside',
-		'basefont',
-		'bgsound',
 		'blockquote',
 		'body',
 		'button',
@@ -449,7 +447,6 @@ export const IMPLIED_BARRIERS: Readonly<Record<string, readonly string[]>> = Obj
 		'figure',
 		'footer',
 		'form',
-		'frame',
 		'frameset',
 		'h1',
 		'h2',
@@ -461,7 +458,6 @@ export const IMPLIED_BARRIERS: Readonly<Record<string, readonly string[]>> = Obj
 		'header',
 		'hgroup',
 		'html',
-		'keygen',
 		'listing',
 		'main',
 		'marquee',
@@ -470,7 +466,6 @@ export const IMPLIED_BARRIERS: Readonly<Record<string, readonly string[]>> = Obj
 		'noscript',
 		'object',
 		'ol',
-		'param',
 		'plaintext',
 		'pre',
 		'search',
@@ -491,8 +486,6 @@ export const IMPLIED_BARRIERS: Readonly<Record<string, readonly string[]>> = Obj
 		'applet',
 		'article',
 		'aside',
-		'basefont',
-		'bgsound',
 		'blockquote',
 		'body',
 		'button',
@@ -507,7 +500,6 @@ export const IMPLIED_BARRIERS: Readonly<Record<string, readonly string[]>> = Obj
 		'figure',
 		'footer',
 		'form',
-		'frame',
 		'frameset',
 		'h1',
 		'h2',
@@ -519,7 +511,6 @@ export const IMPLIED_BARRIERS: Readonly<Record<string, readonly string[]>> = Obj
 		'header',
 		'hgroup',
 		'html',
-		'keygen',
 		'li',
 		'listing',
 		'main',
@@ -529,7 +520,6 @@ export const IMPLIED_BARRIERS: Readonly<Record<string, readonly string[]>> = Obj
 		'noscript',
 		'object',
 		'ol',
-		'param',
 		'plaintext',
 		'pre',
 		'search',
@@ -550,8 +540,6 @@ export const IMPLIED_BARRIERS: Readonly<Record<string, readonly string[]>> = Obj
 		'applet',
 		'article',
 		'aside',
-		'basefont',
-		'bgsound',
 		'blockquote',
 		'body',
 		'button',
@@ -566,7 +554,6 @@ export const IMPLIED_BARRIERS: Readonly<Record<string, readonly string[]>> = Obj
 		'figure',
 		'footer',
 		'form',
-		'frame',
 		'frameset',
 		'h1',
 		'h2',
@@ -578,7 +565,6 @@ export const IMPLIED_BARRIERS: Readonly<Record<string, readonly string[]>> = Obj
 		'header',
 		'hgroup',
 		'html',
-		'keygen',
 		'li',
 		'listing',
 		'main',
@@ -588,7 +574,6 @@ export const IMPLIED_BARRIERS: Readonly<Record<string, readonly string[]>> = Obj
 		'noscript',
 		'object',
 		'ol',
-		'param',
 		'plaintext',
 		'pre',
 		'search',
@@ -826,9 +811,11 @@ export const SAFE_URL_SCHEMES: readonly string[] = Object.freeze(['http', 'https
  */
 export const URL_ATTRIBUTES: readonly string[] = Object.freeze([
 	'action',
+	'background',
 	'cite',
 	'formaction',
 	'href',
+	'longdesc',
 	'poster',
 	'src',
 ])
@@ -841,8 +828,8 @@ export const URL_ATTRIBUTES: readonly string[] = Object.freeze([
  * Unwrapping is what makes these dangerous - the body of a `script`, `style`, `template`, or
  * `noscript` is text that becomes live markup the moment its wrapper disappears - so the
  * content goes with the element. A browser reads the body of `noembed`, `noframes`, `xmp`,
- * and `plaintext` as raw text, so a written body that looks like an attribute value can
- * close the element and open a live one; each goes whole too. Foreign content (`svg`,
+ * and `plaintext` as raw text, so that body is markup source rather than page content; each
+ * goes whole too. Foreign content (`svg`,
  * `math`) is here because this AST has no namespaces to police, and the form and metadata
  * elements are here because they act rather than describe.
  *
@@ -3170,7 +3157,8 @@ export const NAMED_ENTITIES: Readonly<Record<string, string>> = Object.freeze({
  * A document's child is level 1. An element past this level is read as the text beneath it. One
  * that `UNSAFE_ELEMENTS` or `METADATA_ELEMENTS` names, or that `matchesHiddenElement` accepts,
  * goes whole, and no allowlist changes that. Down to level 64 a parse loses no text; past it,
- * it keeps the words of every element outside those three kinds.
+ * it keeps the words of every element outside those three kinds, up to a refused element whose
+ * name the host cannot index, where the parse ends.
  *
  * @example
  * ```ts

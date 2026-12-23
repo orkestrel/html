@@ -30,6 +30,7 @@ import {
 	decodeEntities,
 	findOpenPosition,
 	lowercaseASCII,
+	matchesLineElement,
 	matchesRefusedElement,
 	normalizeSource,
 	projectDepth,
@@ -90,7 +91,7 @@ export class HTMLParse implements HTMLParseInterface {
 	#refused: number | undefined
 	// Holds the offset of the first word boundary past the cap that no text has followed yet.
 	#apart: number | undefined
-	// Latches after a tag scan before a letter fails, because no later `>` then sits outside a closed quote.
+	// Latches after a tag scan before a letter fails, so no later tag scan reads to the end of input again.
 	#exhausted = false
 
 	constructor(html: string, options?: HTMLParseOptions) {
@@ -288,7 +289,7 @@ export class HTMLParse implements HTMLParseInterface {
 		const spaced =
 			this.#apart === undefined ||
 			HTML_WHITESPACE.includes(value.charAt(0)) ||
-			(parent.children.length === 0 && BLOCK_ELEMENTS.includes(parent.name)) ||
+			(parent.children.length === 0 && matchesLineElement(parent.name)) ||
 			this.#trails(parent.children)
 		const node: TextNode = { category: 'text', value: spaced ? value : ` ${value}` }
 		this.#apart = undefined
@@ -320,11 +321,11 @@ export class HTMLParse implements HTMLParseInterface {
 		}
 	}
 
-	// Writes the pending boundary into an inline element that closes; a block is its own boundary.
+	// Writes the pending boundary into an element that closes, unless its own edge is a line boundary.
 	#settle(end: number): void {
 		const parent = this.#stack[this.#stack.length - 1]
 		if (this.#apart === undefined || parent === undefined) return
-		if (!BLOCK_ELEMENTS.includes(parent.name) && !this.#trails(parent.children)) {
+		if (!matchesLineElement(parent.name) && !this.#trails(parent.children)) {
 			const node: TextNode = { category: 'text', value: ' ' }
 			parent.children.push(node)
 			this.#record(node, projectSpan(this.#shifts, this.#apart, end))
