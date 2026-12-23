@@ -278,7 +278,6 @@ describe('HTML - lazy provenance', () => {
 			return []
 		})
 		expect(changed).toEqual([
-			'urls/control splitting a character reference',
 			'urls/control splitting a scheme reference',
 			'elements/noembed body read as raw text',
 			'elements/noframes body read as raw text',
@@ -308,8 +307,6 @@ describe('HTML - lazy provenance', () => {
 		)
 		// A wide allowlist unwraps no block, so only the default pass pads the article, page, and marquee inputs.
 		expect(changed).toEqual([
-			'urls/control splitting a character reference',
-			'urls/control splitting a character reference (wide)',
 			'urls/control splitting a scheme reference',
 			'urls/control splitting a scheme reference (wide)',
 			'elements/noembed body read as raw text',
@@ -977,7 +974,7 @@ describe('HTML - sanitize floor', () => {
 		const once = new HTML(
 			'<a href="&am\tp;x">one</a><a href="javascript&\tcolon;alert(1)">two</a>',
 		).sanitize().document
-		expect(renderHTML(once)).toBe('<a href="&amp;x">one</a><a>two</a>')
+		expect(renderHTML(once)).toBe('<a href="&amp;amp;x">one</a><a>two</a>')
 		expect(new HTML(once).sanitize().document).toEqual(once)
 	})
 })
@@ -1433,20 +1430,31 @@ describe('HTML - distill', () => {
 			]
 		})
 		expect(readings).toEqual([
-			['<p><a href="https://a&amp;b/">x</a></p>', '<p><a href="https://a&amp;b/">x</a></p>', true],
-			['<p><a href="https://x&amp;y/">x</a></p>', '<p><a href="https://x&amp;y/">x</a></p>', true],
+			[
+				'<p><a href="https://a&amp;amp;b/">x</a></p>',
+				'<p><a href="https://a&amp;amp;b/">x</a></p>',
+				true,
+			],
+			[
+				'<p><a href="https://x&amp;amp;y/">x</a></p>',
+				'<p><a href="https://x&amp;amp;y/">x</a></p>',
+				true,
+			],
 		])
 	})
 
-	// The floor's answer `https://xéy/` resolves to its ASCII host, so the written value stands.
-	it('keeps the written value where the floor answer resolves elsewhere', () => {
-		const base = 'https://example.test/'
-		const once = new HTML('<p><a href="https://x&EAcute;y/">x</a></p>').distill({ base })
-		expect(renderHTML(once.document)).toBe('<p><a href="https://x&amp;EAcute;y/">x</a></p>')
-		expect(isDeepStrictEqual(once.distill({ base }).document, once.document)).toBe(true)
-		expect(renderHTML(new HTML('<p><a href="/café">x</a></p>').distill({ base }).document)).toBe(
-			'<p><a href="https://example.test/caf%C3%A9">x</a></p>',
-		)
+	it('writes the resolved value of a folded reference, an inner space, and a non-ASCII path', () => {
+		const base = 'https://example.test/docs/page'
+		const readings = ['https://x&EAcute;y/', 'a b.png', '/café'].map((address) => {
+			const once = new HTML(`<p><a href="${address}">x</a></p>`).distill({ base })
+			const stable = isDeepStrictEqual(once.distill({ base }).document, once.document)
+			return [renderHTML(once.document), stable]
+		})
+		expect(readings).toEqual([
+			['<p><a href="https://x&amp;eacute;y/">x</a></p>', true],
+			['<p><a href="https://example.test/docs/a%20b.png">x</a></p>', true],
+			['<p><a href="https://example.test/caf%C3%A9">x</a></p>', true],
+		])
 	})
 
 	// F2. Row Q1.6 keeps text beneath `pre` and `code` literal, so an unwrapped block there adds no space.

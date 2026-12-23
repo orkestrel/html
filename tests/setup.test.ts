@@ -33,6 +33,7 @@ import {
 	buildShadowedHTMLAllowlist,
 	buildSharedHTMLPreDocument,
 	buildURLSafetyCorpus,
+	buildURLTokenCorpus,
 	collectContiguousGroups,
 	collectDocumentCategories,
 	collectUnsafeCommentValues,
@@ -286,7 +287,7 @@ describe('setup - untrusted corpora', () => {
 		const missing = corpus
 			.filter(
 				(threat) =>
-					(threat.group === 'kept' || threat.group === 'escaping') && threat.value === undefined,
+					['kept', 'escaping', 'verbatim'].includes(threat.group) && threat.value === undefined,
 			)
 			.map((threat) => threat.name)
 		const retained = corpus
@@ -297,6 +298,15 @@ describe('setup - untrusted corpora', () => {
 			.map((threat) => threat.name)
 		expect(missing).toEqual([])
 		expect(retained).toEqual([])
+	})
+
+	it('enumerates every string of up to 4 URL tokens one time', () => {
+		const corpus = buildURLTokenCorpus()
+		expect(corpus).toHaveLength(1 + 16 + 16 ** 2 + 16 ** 3 + 16 ** 4)
+		expect(new Set(corpus).size).toBe(corpus.length)
+		expect(corpus).toEqual(
+			expect.arrayContaining(['', '&', 'javascript&colon;a', '&sol;/', 'https:\\\\', 'a \u0085\t']),
+		)
 	})
 
 	it('obfuscates every entity URL and retains only the decoded allowed scheme', () => {

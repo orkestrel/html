@@ -453,8 +453,8 @@ export function buildHTMLSanitizerCorpus(): readonly HTMLSanitizerCase[] {
 			group: 'urls',
 			name: 'control splitting a character reference',
 			source: '<a href="&am\tp;x">link</a>',
-			ast: ['&amp;x'],
-			html: ['&amp;amp;'],
+			ast: ['\\t'],
+			html: ['\t'],
 		},
 		{
 			group: 'urls',
@@ -664,7 +664,7 @@ export interface HTMLEntityURLCase {
 	readonly name: string
 	/** The URL before entity decoding. */
 	readonly source: string
-	/** The decoded URL retained by the floor; absence means the attribute is removed. */
+	/** The href value a parse and the floor retain; absence means the attribute is removed. */
 	readonly value?: string
 }
 
@@ -697,7 +697,7 @@ export function buildHTMLEntityURLCorpus(): readonly HTMLEntityURLCase[] {
 
 // ── URL-safety corpus ────────────────────────────────────────────────────────
 //
-// The floor `sanitizeURL` enforces, enumerated as data: strip every codepoint ≤ U+0020
+// The floor `sanitizeURL` enforces, enumerated as data: judge a copy without codepoints ≤ U+0020
 // and U+007F–U+009F, refuse any two-character protocol-relative prefix drawn from `/`
 // and `\`, extract an ASCII scheme, enforce an allowlist, and keep relative / anchor /
 // scheme-less values (guides/html.md § The sanitize floor states the rules this
@@ -707,9 +707,9 @@ export function buildHTMLEntityURLCorpus(): readonly HTMLEntityURLCase[] {
 //
 // `controls` / `case` / `relative` / `kept` / `schemes` are the floor itself. `entities`
 // and `escaping` are the two rules that follow from WHERE this sanitizer sits: it runs on
-// the AST, before `renderHTML` serializes, so it decodes character references before
-// reading a scheme and leaves a surviving value unescaped for the serializer. Both have
-// named tests in helpers.test.ts.
+// the AST, before `renderHTML` serializes, so it judges a value with its character references
+// decoded and leaves a surviving value unescaped for the serializer. Both have
+// named tests in helpers.test.ts. `verbatim` holds the values kept without the judged edits.
 
 /** Describes one adversarial URL and the value this package's sanitizer may retain. */
 export interface URLSafetyCase {
@@ -727,7 +727,7 @@ export interface URLSafetyCase {
  * Builds the URL-safety corpus for `sanitizeURL`, each vector carrying its disposition.
  *
  * @returns Control splices, case variance, protocol-relative forms, kept destinations,
- * refused schemes, entity obfuscation, and unescaped survivors
+ * refused schemes, entity obfuscation, unescaped survivors, and values kept as written
  */
 export function buildURLSafetyCorpus(): readonly URLSafetyCase[] {
 	return [
@@ -739,6 +739,14 @@ export function buildURLSafetyCorpus(): readonly URLSafetyCase[] {
 		{ group: 'controls', name: 'C1-spliced scheme', source: 'java\u0085script:alert(1)' },
 		{ group: 'controls', name: 'slash-spliced protocol-relative', source: '/\t/evil.dev' },
 		{ group: 'controls', name: 'leading-space scheme', source: '  javascript:alert(1)' },
+		{ group: 'controls', name: 'space-spliced protocol-relative', source: '/ /evil.dev' },
+		{ group: 'controls', name: 'control reference alone', source: '&Tab;' },
+		{ group: 'controls', name: 'C1 control alone', source: '\u0085' },
+		{
+			group: 'controls',
+			name: 'control splitting a colon reference',
+			source: 'javascript&\tcolon;alert(1)',
+		},
 		// The scheme comparison is case-insensitive in both directions: a dangerous
 		// scheme cannot escape by case, and a safe one cannot be refused by it.
 		{ group: 'case', name: 'mixed-case javascript', source: 'JaVaScRiPt:alert(1)' },
@@ -767,8 +775,24 @@ export function buildURLSafetyCorpus(): readonly URLSafetyCase[] {
 		// reparsed, and a hand-built AST can defer decoding to that later parse, so
 		// character references are decoded to a bounded fixpoint BEFORE the scheme is read
 		// and whatever decodes to a dangerous scheme is refused. An obfuscated ALLOWED
-		// scheme survives, decoded.
+		// scheme survives as written.
 		{ group: 'entities', name: 'decimal entity scheme', source: '&#106;avascript:x' },
+		{
+			group: 'entities',
+			name: 'double-encoded decimal scheme',
+			source: '&amp;#106;avascript:x',
+		},
+		{
+			group: 'entities',
+			name: 'unlisted scheme behind a colon reference',
+			source: 'foo&colon;bar',
+		},
+		{
+			group: 'entities',
+			name: 'reference without its semicolon',
+			source: '&#106avascript:x',
+			value: '&#106avascript:x',
+		},
 		{ group: 'entities', name: 'hex entity scheme', source: '&#x6a;avascript:x' },
 		{ group: 'entities', name: 'named colon', source: 'javascript&colon;x' },
 		{ group: 'entities', name: 'double-encoded colon', source: 'javascript&amp;colon;x' },
@@ -777,7 +801,7 @@ export function buildURLSafetyCorpus(): readonly URLSafetyCase[] {
 			group: 'entities',
 			name: 'entity-obfuscated allowed scheme',
 			source: 'https&colon;&sol;&sol;ok.dev',
-			value: 'https://ok.dev',
+			value: 'https&colon;&sol;&sol;ok.dev',
 		},
 		// Escaping position. These values are retained UNESCAPED, because `renderHTML`'s
 		// serializer — not the sanitizer — encodes every attribute value on the way out.
@@ -793,7 +817,93 @@ export function buildURLSafetyCorpus(): readonly URLSafetyCase[] {
 			source: 'https://ok.dev/"onmouseover=x',
 			value: 'https://ok.dev/"onmouseover=x',
 		},
+		// A kept value loses only its edge C0 controls and spaces, its tabs, and its line breaks.
+		{ group: 'verbatim', name: 'encoded ampersand', source: 'x?b&amp;c', value: 'x?b&amp;c' },
+		{ group: 'verbatim', name: 'relative inner space', source: 'a b.png', value: 'a b.png' },
+		{
+			group: 'verbatim',
+			name: 'absolute inner space',
+			source: 'https://example.test/a b',
+			value: 'https://example.test/a b',
+		},
+		{
+			group: 'verbatim',
+			name: 'named reference',
+			source: '/search?q=a&copy;right',
+			value: '/search?q=a&copy;right',
+		},
+		{ group: 'verbatim', name: 'numeric reference', source: '/a?x&#38;y', value: '/a?x&#38;y' },
+		{
+			group: 'verbatim',
+			name: 'encoded scheme in a query',
+			source: '?next=&#106;avascript:x',
+			value: '?next=&#106;avascript:x',
+		},
+		{
+			group: 'verbatim',
+			name: 'mailto inner space',
+			source: 'mailto:a@b.dev?subject=Hello world',
+			value: 'mailto:a@b.dev?subject=Hello world',
+		},
+		{
+			group: 'verbatim',
+			name: 'tel inner spaces',
+			source: 'tel:+1 555 1234',
+			value: 'tel:+1 555 1234',
+		},
+		{ group: 'verbatim', name: 'inner C1 control', source: 'a\u0085b.png', value: 'a\u0085b.png' },
+		{ group: 'verbatim', name: 'inner C0 control', source: 'a\u0001b.png', value: 'a\u0001b.png' },
+		{ group: 'verbatim', name: 'inner NUL', source: 'a\0b', value: 'a\0b' },
+		{ group: 'verbatim', name: 'leading C1 control', source: '\u0085/x', value: '\u0085/x' },
+		{
+			group: 'verbatim',
+			name: 'control splitting a reference',
+			source: '&am\tp;x',
+			value: '&amp;x',
+		},
+		{
+			group: 'verbatim',
+			name: 'edge space and line feed',
+			source: ' /docs/page\n',
+			value: '/docs/page',
+		},
+		{ group: 'verbatim', name: 'inner tab', source: 'a\tb.png', value: 'ab.png' },
 	]
+}
+
+/**
+ * Builds every string of up to 4 URL-significant tokens.
+ *
+ * @returns The strings, shortest first, the empty string included
+ */
+export function buildURLTokenCorpus(): readonly string[] {
+	const tokens = [
+		'&',
+		'amp;',
+		'#106;',
+		'colon;',
+		'sol;',
+		'\t',
+		'\n',
+		'\u0001',
+		'\u0085',
+		' ',
+		'/',
+		'\\',
+		'javascript',
+		'https',
+		':',
+		'a',
+	]
+	return Array.from({ length: 4 })
+		.reduce<ReadonlyArray<readonly string[]>>(
+			(levels) => [
+				...levels,
+				(levels.at(-1) ?? []).flatMap((prefix) => tokens.map((token) => `${prefix}${token}`)),
+			],
+			[['']],
+		)
+		.flat()
 }
 
 /** Lists the URL-safety corpus's threat families, in corpus order. */
@@ -805,6 +915,7 @@ export const URL_SAFETY_GROUPS: readonly string[] = Object.freeze([
 	'schemes',
 	'entities',
 	'escaping',
+	'verbatim',
 ])
 
 /**

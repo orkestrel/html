@@ -1191,26 +1191,31 @@ export function encodeAttribute(value: string): string {
 }
 
 /**
- * Decodes and inspects a URL against an explicit scheme allowlist and a fixed dangerous floor.
+ * Judges a URL against an explicit scheme allowlist and a fixed dangerous floor, and removes
+ * only the edge characters, tabs, and line breaks a URL parser drops.
  *
  * @remarks
- * Each pass decodes character references and then strips every code point up to U+0020 and
- * from U+007F to U+009F, and the passes repeat until a pass changes nothing, at most 8 times,
- * because a control can split a reference that the strip then joins. A value that a ninth
- * pass would still change fails closed, so neither a hand-built AST nor a sanitized value
- * can defer a dangerous scheme to a later pass. This is the transform half of the URL floor
- * {@link matchesSafeURL} shares, and either shape of allowlist works: the frozen constant array,
- * or the `ReadonlySet` a caller passes through `HTMLSanitizeOptions`.
+ * The judgement reads a copy. Each pass decodes character references and then strips every
+ * code point up to U+0020 and from U+007F to U+009F, and the passes repeat until a pass changes
+ * nothing, at most 8 times, because a control can split a reference that the strip then joins.
+ * A value that a ninth pass would still change fails closed, so neither a hand-built AST nor a
+ * sanitized value can defer a dangerous scheme to a later pass. A kept value keeps its
+ * references, inner spaces, and other controls. The argument is one URL, never a list. This is
+ * the transform half of the URL floor {@link matchesSafeURL} shares, and either shape of
+ * allowlist works: the frozen constant array, or the `ReadonlySet` a caller passes through
+ * `HTMLSanitizeOptions`.
  *
  * @param value - The source URL, possibly containing HTML entities or obfuscating controls
  * @param schemes - The allowed lowercase absolute schemes
- * @returns The decoded, control-free URL, or `''` when it is unsafe
+ * @returns The URL without its leading and trailing C0 controls and spaces and without tabs
+ * and line breaks, otherwise as given, or `''` when it is unsafe
  *
  * @example
  * ```ts
  * import { SAFE_URL_SCHEMES, sanitizeURL } from '@orkestrel/html'
  *
- * sanitizeURL('&am\tp;x', SAFE_URL_SCHEMES) // '&x'
+ * sanitizeURL('x?b&amp;c', SAFE_URL_SCHEMES) // 'x?b&amp;c'
+ * sanitizeURL('&am\tp;x', SAFE_URL_SCHEMES) // '&amp;x'
  * sanitizeURL('javascript&\tcolon;alert(1)', SAFE_URL_SCHEMES) // ''
  * ```
  */
@@ -1227,27 +1232,36 @@ export function sanitizeURL(
 			return { value: next, stable: next === state.value }
 		}, initial)
 		if (!passes.stable) return ''
-		const cleaned = passes.value
-		const first = cleaned[0]
-		const second = cleaned[1]
+		const normalized = passes.value
+		if (normalized === '') return ''
+		const first = normalized[0]
+		const second = normalized[1]
 		if ((first === '/' || first === '\\') && (second === '/' || second === '\\')) return ''
-		const match = /^([A-Za-z][A-Za-z0-9+.-]*):/.exec(cleaned)
-		if (match === null) return cleaned
-		const scheme = (match[1] ?? '').toLowerCase()
-		const has = Reflect.get(schemes, 'has')
-		const allowed = isFunction(has)
-			? Reflect.apply(has, schemes, [scheme]) === true
-			: Reflect.apply(Array.prototype.includes, schemes, [scheme]) === true
-		if (
-			scheme === 'javascript' ||
-			scheme === 'data' ||
-			scheme === 'vbscript' ||
-			scheme === 'file' ||
-			!allowed
-		) {
-			return ''
+		const match = /^([A-Za-z][A-Za-z0-9+.-]*):/.exec(normalized)
+		if (match !== null) {
+			const scheme = (match[1] ?? '').toLowerCase()
+			const has = Reflect.get(schemes, 'has')
+			const allowed = isFunction(has)
+				? Reflect.apply(has, schemes, [scheme]) === true
+				: Reflect.apply(Array.prototype.includes, schemes, [scheme]) === true
+			if (
+				scheme === 'javascript' ||
+				scheme === 'data' ||
+				scheme === 'vbscript' ||
+				scheme === 'file' ||
+				!allowed
+			) {
+				return ''
+			}
 		}
-		return cleaned
+		// Trimmed by index, because an end-anchored pattern is quadratic on a long inner run.
+		const start = scanHTMLIndex(0, value.length, (index) => value.charCodeAt(index) <= 32)
+		const trailing = scanHTMLIndex(
+			0,
+			value.length - start,
+			(index) => value.charCodeAt(value.length - 1 - index) <= 32,
+		)
+		return value.slice(start, value.length - trailing).replace(/[\t\n\r]+/g, '')
 	})
 	return outcome.success ? outcome.value : ''
 }

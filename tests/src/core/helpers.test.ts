@@ -88,6 +88,7 @@ import {
 	buildSharedHTMLPreDocument,
 	buildSparseHTMLDocument,
 	buildURLSafetyCorpus,
+	buildURLTokenCorpus,
 	cleanHTMLNode,
 	collapseBaselineText,
 	countHTMLChildren,
@@ -353,7 +354,7 @@ describe('HTML escaping and URL helpers', () => {
 		for (const value of rejected) expect(sanitizeURL(value, schemes)).toBe('')
 		expect(sanitizeURL('./docs/page.html', schemes)).toBe('./docs/page.html')
 		expect(sanitizeURL('/root/path', schemes)).toBe('/root/path')
-		expect(sanitizeURL('https://example.test/a b', schemes)).toBe('https://example.test/ab')
+		expect(sanitizeURL('https://example.test/a b', schemes)).toBe('https://example.test/a b')
 		expect(sanitizeURL('mailto:test@example.test', schemes)).toBe('mailto:test@example.test')
 		expect(sanitizeURL('tel:+12025550123', schemes)).toBe('')
 	})
@@ -375,7 +376,7 @@ describe('HTML escaping and URL helpers', () => {
 		for (const threat of buildHTMLEntityURLCorpus()) {
 			expect({ name: threat.name, value: sanitizeURL(threat.source, SAFE_URL_SCHEMES) }).toEqual({
 				name: threat.name,
-				value: threat.value ?? '',
+				value: threat.value === undefined ? '' : threat.source,
 			})
 		}
 	})
@@ -383,9 +384,15 @@ describe('HTML escaping and URL helpers', () => {
 	it('honors eight changing decode passes and fails closed before a ninth rewrite', () => {
 		const bounded = `&${'amp;'.repeat(7)}colon;`
 		const excessive = `&${'amp;'.repeat(8)}colon;`
-		expect(sanitizeURL(bounded, SAFE_URL_SCHEMES)).toBe(':')
+		expect(sanitizeURL(bounded, SAFE_URL_SCHEMES)).toBe(bounded)
 		expect(sanitizeURL(excessive, SAFE_URL_SCHEMES)).toBe('')
-		expect(sanitizeURL(excessive, SAFE_URL_SCHEMES)).toBe('')
+	})
+
+	it('counts the strip that joins a split reference as one pass of the bound', () => {
+		const settled = `&${'amp;'.repeat(6)}colon;`
+		expect(sanitizeURL(`&\t${'amp;'.repeat(6)}colon;`, SAFE_URL_SCHEMES)).toBe(settled)
+		expect(sanitizeURL(settled, SAFE_URL_SCHEMES)).toBe(settled)
+		expect(sanitizeURL(`&\t${'amp;'.repeat(7)}colon;`, SAFE_URL_SCHEMES)).toBe('')
 	})
 
 	it('terminates without oscillation for every named entity value', () => {
@@ -937,12 +944,11 @@ describe('strict start tag parsing', () => {
 // left implicit in a corpus row.
 describe('sanitizeURL — URL-safety corpus', () => {
 	it('disposes of every vector exactly as the corpus records', () => {
-		for (const threat of buildURLSafetyCorpus()) {
-			expect({ name: threat.name, value: sanitizeURL(threat.source, SAFE_URL_SCHEMES) }).toEqual({
-				name: threat.name,
-				value: threat.value ?? '',
-			})
-		}
+		const changed = buildURLSafetyCorpus().flatMap((threat) => {
+			const value = sanitizeURL(threat.source, SAFE_URL_SCHEMES)
+			return value === (threat.value ?? '') ? [] : [`${threat.name}: ${value}`]
+		})
+		expect(changed).toEqual([])
 	})
 
 	it('covers every threat group', () => {
@@ -969,12 +975,14 @@ describe('sanitizeURL — URL-safety corpus', () => {
 	// Rule 2 — the entity-decode pass. Character references decode to a bounded fixpoint
 	// before the scheme is read, because a hand-built AST can defer decoding to a later
 	// serialize/reparse; a value that decodes to a dangerous scheme is refused, and one that
-	// decodes to an ALLOWED scheme survives decoded.
+	// decodes to an ALLOWED scheme survives as written.
 	it('refuses an entity-encoded scheme outright', () => {
 		expect(sanitizeURL('&#106;avascript:x', SAFE_URL_SCHEMES)).toBe('')
 		expect(sanitizeURL('javascript&colon;x', SAFE_URL_SCHEMES)).toBe('')
 		expect(sanitizeURL('&sol;&sol;evil.dev', SAFE_URL_SCHEMES)).toBe('')
-		expect(sanitizeURL('https&colon;&sol;&sol;ok.dev', SAFE_URL_SCHEMES)).toBe('https://ok.dev')
+		expect(sanitizeURL('https&colon;&sol;&sol;ok.dev', SAFE_URL_SCHEMES)).toBe(
+			'https&colon;&sol;&sol;ok.dev',
+		)
 	})
 
 	// Rule 3 — allowlist shape. The allowlist comes from the caller and REPLACES the
@@ -991,6 +999,90 @@ describe('sanitizeURL — URL-safety corpus', () => {
 		for (const scheme of ['javascript', 'data', 'vbscript', 'file']) {
 			expect(SAFE_URL_SCHEMES.includes(scheme)).toBe(false)
 		}
+	})
+
+	it('keeps an inner NUL, which the URL parser encodes and a parsed page reads as U+FFFD', () => {
+		const base = 'https://example.test/'
+		const kept = sanitizeURL('a\0b', SAFE_URL_SCHEMES)
+		expect(URL.parse(kept, base)?.href).toBe('https://example.test/a%00b')
+		const [link] = parseDocument(`<a href="${encodeAttribute(kept)}">x</a>`).children
+		expect(link).toMatchObject({ attributes: [{ name: 'href', value: 'a\uFFFDb' }] })
+	})
+
+	it('keeps an inner C1 control that the strict start-tag scanner refuses', () => {
+		const clean = createHTML('<a href="a\u0085b.png">x</a>').sanitize().document
+		expect(renderHTML(clean)).toBe('<a href="a\u0085b.png">x</a>')
+		expect(matchesHTML(renderHTML(clean))).toBe(false)
+		expect(matchesHTML('<a href="ab.png">x</a>')).toBe(true)
+	})
+})
+
+describe('sanitizeURL — laws over every string of up to 4 URL tokens', () => {
+	const base = 'https://example.test/docs/page'
+	const corpus = buildURLTokenCorpus()
+
+	it('refuses exactly the values the 0.0.29 release refuses', () => {
+		const refused = corpus.filter((value) => sanitizeURL(value, SAFE_URL_SCHEMES) === '')
+		const digest = createHash('sha256').update(JSON.stringify(refused)).digest('hex')
+		// Read on the published 0.0.29 build.
+		expect({ count: refused.length, digest }).toEqual({
+			count: 4452,
+			digest: '3dfd0e1b7ff325e53573d8cc1e20dbbe078507137966b2a61cb2c49c4ba442e6',
+		})
+	})
+
+	it('returns a kept value unchanged on a second call', () => {
+		const failures = corpus.filter((value) => {
+			const kept = sanitizeURL(value, SAFE_URL_SCHEMES)
+			return sanitizeURL(kept, SAFE_URL_SCHEMES) !== kept
+		})
+		expect({ count: failures.length, first: failures.slice(0, 3) }).toEqual({ count: 0, first: [] })
+	})
+
+	it('names the same resource as the tree value', () => {
+		const failures = corpus.filter((value) => {
+			const kept = sanitizeURL(value, SAFE_URL_SCHEMES)
+			return kept !== '' && URL.parse(kept, base)?.href !== URL.parse(value, base)?.href
+		})
+		expect({ count: failures.length, first: failures.slice(0, 3) }).toEqual({ count: 0, first: [] })
+	})
+
+	it('opens no refused protocol, and no other host without a scheme', () => {
+		const failures = corpus.filter((value) => {
+			const kept = sanitizeURL(value, SAFE_URL_SCHEMES)
+			const parsed = kept === '' ? null : URL.parse(kept, base)
+			if (parsed === null) return false
+			const scheme = /^[A-Za-z][A-Za-z0-9+.-]*:/.test(kept)
+			return (
+				!SAFE_URL_SCHEMES.includes(parsed.protocol.slice(0, -1)) ||
+				(!scheme && parsed.host !== 'example.test')
+			)
+		})
+		expect({ count: failures.length, first: failures.slice(0, 3) }).toEqual({ count: 0, first: [] })
+	})
+
+	it('stays kept after one more decode', () => {
+		const failures = corpus.filter((value) => {
+			const kept = sanitizeURL(value, SAFE_URL_SCHEMES)
+			return kept !== '' && sanitizeURL(decodeEntities(kept), SAFE_URL_SCHEMES) === ''
+		})
+		expect({ count: failures.length, first: failures.slice(0, 3) }).toEqual({ count: 0, first: [] })
+	})
+
+	it('reads back from a rendered page unchanged', () => {
+		const failures = corpus.filter((value) => {
+			const kept = sanitizeURL(value, SAFE_URL_SCHEMES)
+			if (kept === '') return false
+			const link: ElementNode = {
+				category: 'element',
+				name: 'a',
+				attributes: [{ name: 'href', value: kept }],
+				children: [],
+			}
+			const [read] = parseDocument(renderHTML({ category: 'document', children: [link] })).children
+			return read?.category !== 'element' || findAttribute(read, 'href') !== kept
+		})
+		expect({ count: failures.length, first: failures.slice(0, 3) }).toEqual({ count: 0, first: [] })
 	})
 })
 
@@ -1134,7 +1226,7 @@ describe('sanitizeAttributes', () => {
 		expect(sanitizeAttributes(bare, SAFE_ATTRIBUTES, SAFE_URL_SCHEMES)).toEqual([])
 	})
 
-	it('keeps a URL its scheme allowlist admits, in the decoded form', () => {
+	it('keeps a URL its scheme allowlist admits, as written', () => {
 		const element: ElementNode = {
 			category: 'element',
 			name: 'a',
@@ -1142,7 +1234,7 @@ describe('sanitizeAttributes', () => {
 			children: [],
 		}
 		expect(sanitizeAttributes(element, SAFE_ATTRIBUTES, SAFE_URL_SCHEMES)).toEqual([
-			{ name: 'href', value: 'https://example.test/ab' },
+			{ name: 'href', value: 'https://example.test/a b' },
 		])
 		expect(sanitizeAttributes(element, SAFE_ATTRIBUTES, new Set(['mailto']))).toEqual([])
 	})
