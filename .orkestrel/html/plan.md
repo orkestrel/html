@@ -125,7 +125,7 @@ Every other finding enters § Deferrals.
 - Each unit takes one fix round. Reopen trigger: a fix round that closes its findings without adding a mechanism.
 - Cost work stops at the performance bar. Reopen trigger: a consumer reading over the bar. A stage that misses its bar after its fix round is ruled from a fresh profile, never from an added micro-optimization.
 - D9 stops at the narrowed law. Reopen trigger: a falsify finding that one reparse does not settle.
-- D4 stops at the level-`MAX_DEPTH` prune. Reopen trigger: a consumer reporting lost legitimate text at that level.
+- D4 reopened on 2026-12-23: the trigger was met by a consumer report of lost text at that level (`infer-pwa` gap row `M15`). Commit `76eae26` replaces the level-`MAX_DEPTH` prune: words past the cap are kept as text, and an element under `UNSAFE_ELEMENTS`, under `METADATA_ELEMENTS`, or hidden goes whole from every reading (`matchesRefusedElement`; the table `refuses $label at level $level $place from every output` in `tests/src/core/HTML.test.ts`). The security intent of D4 stands.
 
 ## Deferrals
 
@@ -139,7 +139,7 @@ Every other finding enters § Deferrals.
 | One output buffer for `renderHTML` and `renderText` | the U6 reading at four times the size grows outside the spread |
 | Block padding in `sanitize` | msg reads glued words in sanitized mail |
 | Distill stability through a reparse | a consumer reports a distill result that changes through a reparse |
-| Raw-text parsing of `xmp`, `noembed`, `noframes`, and `plaintext` in the parser | a fidelity report on unsanitized parse output; sanitize safety does not depend on it |
+| Raw-text parsing of `plaintext` in the parser | a fidelity report on unsanitized parse output; sanitize safety does not depend on it |
 | Rename the `HTMLSanitizeOptions` boolean `comments` to an assertion under `.claude/rules/names.md` (Q28); it predates round 0.0.23, and no msg call passes it | the adoption wave in the first row, or a round that changes `HTMLSanitizeOptions` |
 | `reduceNodes`, `foldNode`, and `fold` hold no failure value, so past the host's collection limit they throw its `RangeError`, which their `Thrown when` lines state (Q26) | a consumer folds a document past the host's limit, or scaffold admits a membership held in more than one collection |
 | `mergeText` keeps its `Map` of run ends, and past the host's limit returns adjacent text unmerged, which its `@returns` states (Q25) | the next unit that edits `mergeText`, or a caller that reads adjacent text |

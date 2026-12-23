@@ -227,11 +227,11 @@ export function matchesVoidElement(name: string): boolean {
 }
 
 /**
- * Determines whether an element name contains verbatim raw text - `script` or `style`, the
+ * Determines whether an element name contains verbatim raw text - a `RAW_ELEMENTS` member, the
  * parser's no-scanning boundary and the renderer's refusal boundary.
  *
  * @param name - The element name
- * @returns True if the name is `script` or `style`; false otherwise
+ * @returns True if the name is in `RAW_ELEMENTS`; false otherwise
  *
  * @example
  * ```ts
@@ -640,7 +640,8 @@ export function decodeEntities(value: string): string {
  * with decoded values.
  *
  * @remarks
- * An unterminated quoted value minimizes to an absent value rather than to invented text.
+ * An unterminated quoted value minimizes to an absent value rather than to invented text, and
+ * a solidus between attributes separates them.
  * When the segment holds more distinct names than the host holds in one collection, the scan
  * ends at the first name the host refuses, so the list keeps the attributes read before it.
  *
@@ -663,7 +664,7 @@ export function scanAttributes(source: string): readonly HTMLAttribute[] {
 			const code = source.charCodeAt(position)
 			return code === 32 || (code >= 9 && code <= 13 && code !== 11)
 		})
-		if (start >= source.length || source.charCodeAt(start) === 47) break
+		if (start >= source.length) break
 		const end = scanHTMLIndex(start, source.length, (position) => {
 			const code = source.charCodeAt(position)
 			return !(
@@ -1218,7 +1219,8 @@ export function encodeAttribute(value: string): string {
 
 /**
  * Judges a URL against an explicit scheme allowlist and a fixed dangerous floor, and removes
- * only the edge characters, tabs, and line breaks a URL parser drops.
+ * only the edge characters, tabs, and line breaks a URL parser drops. A consumer that writes the
+ * kept value into HTML must encode `&`.
  *
  * @remarks
  * The judgement reads a copy. Each pass decodes character references and then strips every
@@ -1535,10 +1537,11 @@ export function collapseSpace(value: string): string {
  * Text is verbatim. A `BLOCK_ELEMENTS` member writes one space at each edge and a `br` writes
  * one, and boundaries that touch share one space. A comment, a doctype, and an element
  * {@link matchesRefusedElement} accepts write nothing. Each container expands once, so a cycle
- * ends. The walk catches nothing: a malformed node's error reaches the caller.
+ * ends, and a block met again writes its boundary alone. The walk catches nothing: a malformed
+ * node's error reaches the caller.
  *
  * @param node - The node to read
- * @param reached - The containers the pass has already expanded; each is skipped
+ * @param reached - The containers the pass has already expanded; the children of each are skipped
  * @returns The text, and the containers this call expanded
  *
  * @example
@@ -1563,14 +1566,12 @@ export function renderOverflow(
 		const current = frame.node
 		if (current.category === 'text' && current.value !== '') pieces.push(current.value)
 		if (current.category !== 'document' && current.category !== 'element') continue
-		if (!frame.final) {
-			if (reached.has(current) || expanded.has(current)) continue
-			if (current.category === 'element' && matchesRefusedElement(current)) continue
-		}
+		if (!frame.final && current.category === 'element' && matchesRefusedElement(current)) continue
 		const name = current.category === 'element' ? current.name.toLowerCase() : ''
 		const boundary = name === 'br' || BLOCK_ELEMENTS.includes(name)
 		if (boundary && pieces[pieces.length - 1] !== ' ') pieces.push(' ')
 		if (frame.final || VOID_ELEMENTS.includes(name)) continue
+		if (reached.has(current) || expanded.has(current)) continue
 		expanded.add(current)
 		if (boundary) stack.push({ node: current, final: true })
 		const children = [...Iterator.from(current.children)]
@@ -1590,9 +1591,9 @@ export function renderOverflow(
  * names unwrap to their children. A raw body that {@link findRawClose} does not end at the
  * close tag written after it is dropped. A document or element past {@link MAX_DEPTH} writes
  * the encoded text {@link renderOverflow} answers. A container reached a second time renders
- * with no children, or not at all past the cap, so a hand-built cycle ends; a raw or literal
- * element down to the cap reads its text children from the node itself, so it writes its own
- * text at each position.
+ * with no children, or as a block's boundary alone past the cap, so a hand-built cycle ends; a
+ * raw or literal element down to the cap reads its text children from the node itself, so it
+ * writes its own text at each position.
  *
  * @param node - The node or document to serialize
  * @returns Canonical HTML, or `''` if a malformed value prevents serialization, the output
@@ -1618,7 +1619,7 @@ export function renderHTML(node: HTMLNode): string {
 					return undefined
 				}
 				reached.add(current)
-				return current.category === 'document' ? 0 : depth + 1
+				return depth + 1
 			},
 			(current, depth, parts) => {
 				if (
@@ -1642,8 +1643,8 @@ export function renderHTML(node: HTMLNode): string {
  * @remarks
  * Block and line-break elements contribute newline boundaries, adjacent table cells use
  * tabs, and adjacent table rows use newlines. Whitespace collapses outside `pre`, `listing`,
- * and `textarea` elements and remains verbatim inside them. Script and style bodies are
- * excluded; title and textarea text remains. A text node shared by several positions renders
+ * and `textarea` elements and remains verbatim inside them. The bodies of `RAW_ELEMENTS` members
+ * are excluded; title and textarea text remains. A text node shared by several positions renders
  * at each of them, and a container reached a second time renders its boundaries with no
  * children. A document or element past {@link MAX_DEPTH} renders the text
  * {@link renderOverflow} answers and nothing else. Heading level, link destination, list
@@ -1653,7 +1654,7 @@ export function renderHTML(node: HTMLNode): string {
  * @param node - The node or document to project
  * @returns Structural plain text, or `''` if a malformed value prevents the projection or the
  * walk expands more documents and elements than the host holds in one collection, where
- * `script` and `style` elements are never expanded
+ * `RAW_ELEMENTS` members are never expanded
  *
  * @example
  * ```ts
@@ -1748,7 +1749,7 @@ export function renderText(node: HTMLNode): string {
 			})
 			if (expanded.has(current)) continue
 			expanded.add(current)
-			const depth = current.category === 'document' ? 0 : frame.depth + 1
+			const depth = frame.depth + 1
 			const length = current.children.length
 			for (const offset of Array.from({ length }).keys()) {
 				const index = length - offset - 1
@@ -1808,9 +1809,9 @@ export function renderText(node: HTMLNode): string {
  * @remarks
  * Each container's children are read once through their iterator, and a hole is skipped.
  * `descend` answers the context a container hands its children, or `undefined` to stop
- * there; `step` then receives that container with `undefined` in place of its results. A
- * container reached a second time is never expanded again: `step` receives it with
- * `undefined`, so each container expands once and a cycle ends. A leaf receives `[]`. The
+ * there; `step` then receives that container with `undefined` in place of its results. An
+ * expanded container is never expanded again: `step` receives it with `undefined` at each
+ * later position, so each container expands once and a cycle ends. A leaf receives `[]`. The
  * walk catches nothing: an error from `descend`, `step`, or a malformed node reaches the
  * caller.
  *
@@ -1856,9 +1857,9 @@ export function reduceNodes<C, R>(
 		const current = frame.node
 		const container = current.category === 'document' || current.category === 'element'
 		if (frame.mark === undefined && container && !reached.has(current)) {
-			reached.add(current)
 			const inner = descend(current, frame.context)
 			if (inner !== undefined) {
+				reached.add(current)
 				const children = [...Iterator.from(current.children)]
 				pending.push({ node: current, context: frame.context, mark: values.length })
 				for (let index = children.length - 1; index >= 0; index -= 1) {
@@ -1914,7 +1915,7 @@ export function* walkNodes(node: HTMLNode): Generator<HTMLNode> {
 			if (current.category !== 'document' && current.category !== 'element') continue
 			if (frame.depth >= MAX_DEPTH || reached.has(current)) continue
 			reached.add(current)
-			const depth = current.category === 'document' ? 0 : frame.depth + 1
+			const depth = frame.depth + 1
 			const length = current.children.length
 			for (let index = length - 1; index >= 0; index -= 1) {
 				const child = current.children[index]
@@ -1931,8 +1932,8 @@ export function* walkNodes(node: HTMLNode): Generator<HTMLNode> {
  * first, then its own handler runs with those already-folded results.
  *
  * @remarks
- * A node at the depth cap, and a container reached a second time, is folded with an empty
- * child result list. A handler's error reaches the caller.
+ * An element past {@link MAX_DEPTH}, and a container reached a second time, is folded with an
+ * empty child result list. A handler's error reaches the caller.
  *
  * @param node - The root node
  * @param handlers - One handler for every HTML node category
@@ -1959,8 +1960,7 @@ export function foldNode<T>(node: HTMLNode, handlers: HTMLHandlerMap<T>): T {
 	return reduceNodes<number, T>(
 		node,
 		-1,
-		(current, depth) =>
-			depth < MAX_DEPTH ? (current.category === 'document' ? 0 : depth + 1) : undefined,
+		(_current, depth) => (depth < MAX_DEPTH ? depth + 1 : undefined),
 		(current, _depth, folded) => {
 			const children = folded ?? []
 			return current.category === 'document'
@@ -2012,8 +2012,7 @@ export function rewriteDocument(
 		const root = reduceNodes<number, HTMLNode>(
 			document,
 			-1,
-			(current, depth) =>
-				depth < MAX_DEPTH ? (current.category === 'document' ? 0 : depth + 1) : undefined,
+			(_current, depth) => (depth < MAX_DEPTH ? depth + 1 : undefined),
 			(current, depth, rebuilt) => {
 				if (
 					depth >= MAX_DEPTH &&

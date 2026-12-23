@@ -407,8 +407,7 @@ export class HTML implements HTMLInterface {
 			reduceNodes<number, readonly HTMLNode[]>(
 				document,
 				-1,
-				(current, depth) =>
-					current.category === 'document' ? 0 : depth < MAX_DEPTH ? depth + 1 : undefined,
+				(_current, depth) => (depth < MAX_DEPTH ? depth + 1 : undefined),
 				(current, _depth, found) => [current, ...(found ?? []).flat()],
 			).flatMap((node): ReadonlyArray<readonly [HTMLNode, HTMLSpan]> => {
 				const source = derivations.has(node) ? derivations.get(node) : node

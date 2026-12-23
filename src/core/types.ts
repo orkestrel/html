@@ -90,7 +90,7 @@ export interface HTMLTag {
  * `name` is the ASCII-lowercased tag name and `attributes` are its attributes in source
  * order. `children` is empty for a void element (`<br>`, `<img>`, …): voidness is
  * derived from the tag name against `VOID_ELEMENTS`, never stored as a flag, so no
- * second fact can drift from the first. A raw-text element (`script`, `style`) holds
+ * second fact can drift from the first. A `RAW_ELEMENTS` member holds
  * exactly one {@link TextNode} carrying its verbatim, undecoded body; a literal-text
  * element (`title`, `textarea`) holds one entity-decoded {@link TextNode}.
  *

@@ -10,7 +10,9 @@ import {
 	parseDocument,
 	parseProvenance,
 	pruneDocument,
+	collapseSpace,
 	renderHTML,
+	renderText,
 	walkNodes,
 } from '@src/core'
 import { attempt, seededRandom } from '@orkestrel/contract'
@@ -323,16 +325,40 @@ describe('parseDocument recovery table', () => {
 			const parsed = extractHTMLText(parseDocument(source)).match(/w\d+/g) ?? []
 			const pruned = pruneDocument(uncapped, (node) => [node])[0]
 			const built = extractHTMLText(pruned).match(/w\d+/g) ?? []
-			return isDeepStrictEqual([parsed, built], [kept, kept])
+			const words = [parseDocument(source), uncapped, pruned].map((document) =>
+				collapseSpace(renderText(document)),
+			)
+			return isDeepStrictEqual([parsed, built], [kept, kept]) && new Set(words).size === 1
 				? []
-				: [{ source: source.replaceAll('<div>', ''), kept, parsed, built }]
+				: [{ source: source.replaceAll('<div>', ''), kept, parsed, built, words }]
 		})
 		expect(mismatches).toEqual([])
 	})
 
-	it('keeps the word boundary inside the level-64 element that read it', () => {
-		const document = parseDocument(`${'<div>'.repeat(MAX_DEPTH - 1)}<b>a<br></b>c`)
-		expect(extractHTMLText(document)).toBe('ac')
+	it('keeps two words apart at each edge of an inline level-64 element and traces both', () => {
+		const ancestors = '<div>'.repeat(MAX_DEPTH - 1)
+		const readings = ['<b>a<br></b>c', 'one<span><p>two</p></span>', '<b><br></b>c'].map((tail) => {
+			const source = `${ancestors}${tail}`
+			const [document, spans] = parseProvenance(source)
+			return walkNodes(document)
+				.filter((node) => node.category === 'text')
+				.map((node) => [node.value, source.slice(spans.get(node)?.start, spans.get(node)?.end)])
+				.toArray()
+		})
+		expect(readings).toEqual([
+			[
+				['a ', 'a<br>'],
+				['c', 'c'],
+			],
+			[
+				['one', 'one'],
+				[' two ', 'two</p>'],
+			],
+			[
+				[' ', '<br>'],
+				['c', 'c'],
+			],
+		])
 	})
 
 	it('spans the text past MAX_DEPTH by its own source pieces', () => {
@@ -665,21 +691,13 @@ describe('parseProvenance differential against the bec4eac walk', () => {
 				describeHTMLParse(parseProvenance(source)) !==
 					describeHTMLParse(parseProvenanceOracle(source)),
 		)
-		expect(restated).toHaveLength(724)
+		expect(restated).toHaveLength(582)
 		expect(mismatches).toEqual([])
-		// Each of these ends an inline level-64 element after a block, and the parser writes no boundary at that edge.
 		expect(
 			restated
 				.filter((source) => !matchesUncappedHTMLParse(source))
 				.map((source) => source.replaceAll('<div>', '')),
-		).toEqual([
-			'<caption>x<figcaption>x<plaintext>x<dir>x</plaintext>x',
-			'<ruby>x<main>x<noembed>x<p>x<iframe>x<button>x</noembed>x',
-			'<template>x<th>x<option>xx</option>x<colgroup>x</main>x',
-			'<ul>x<noscript>x<xmp>x<summary>x</noscript>x<frameset>x',
-			'<form>x<button>x<param>x<listing>x<tbody>x</button>x<th>x',
-			'<html>x<optgroup>x<template>x<thead>x</param>x<optgroup>x',
-		])
+		).toEqual([])
 		expect(renderHTML(parseDocument('<li>a<p>b<li>c'))).toBe('<li>a<p>b</p></li><li>c</li>')
 	})
 
@@ -743,12 +761,16 @@ describe('parseProvenance differential against 0.0.22', () => {
 			const covered = walkNodes(document).every((node) => spans.has(node))
 			return bare && covered ? [] : [seed]
 		})
+		// 0.0.22 ends a tag's attributes at a solidus, so a tag that names an attribute after one is left out.
+		const compared = sources.filter((source) => !/<[a-z][^>]*\/[^>]*[^\s/>][^>]*>/.test(source))
 		const digest = createHash('sha256')
-			.update(sources.map((source) => describeHTMLParse(parseProvenance(source))).join('\n'))
+			.update(compared.map((source) => describeHTMLParse(parseProvenance(source))).join('\n'))
 			.digest('hex')
 		expect(mismatches).toEqual([])
-		// Read on 41ace98, the 0.0.22 release record, over the same seeds.
-		expect(digest).toBe('a2bc4b6e95c00084acc65cffdac4c11bb8bfa2e5ed2eee083acf5dd92f833906')
+		expect({ count: compared.length, digest }).toEqual({
+			count: 1966,
+			digest: '3105e5b909d0331880fa4aa983a1de8226c9e804e08a84f3e666638bf6664490',
+		})
 	})
 })
 
@@ -856,6 +878,33 @@ describe('parseDocument browser recoveries', () => {
 		expect(spans.get(head)).toEqual({ start: 0, end: 7 })
 		expect(spans.get(head.children[0] ?? text)).toEqual({ start: 6, end: 7 })
 		expect(spans.get(text)).toEqual({ start: 7, end: 8 })
+	})
+
+	it('holds the body of a noframes element in head as text', () => {
+		const body = '<p>x</p></head><template><!--c-->'
+		const page = parseDocument(`<head><noframes>${body}</noframes><meta><p>y`)
+		expect(page.children).toEqual([
+			{
+				category: 'element',
+				name: 'head',
+				attributes: [],
+				children: [
+					{
+						category: 'element',
+						name: 'noframes',
+						attributes: [],
+						children: [{ category: 'text', value: body }],
+					},
+					{ category: 'element', name: 'meta', attributes: [], children: [] },
+				],
+			},
+			{
+				category: 'element',
+				name: 'p',
+				attributes: [],
+				children: [{ category: 'text', value: 'y' }],
+			},
+		])
 	})
 
 	it('drops one newline after a preformatted start tag, as Chromium 2026-12-03 does', () => {

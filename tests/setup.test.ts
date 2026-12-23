@@ -51,6 +51,7 @@ import {
 	extractHTMLText,
 	hasAdjacentHTMLText,
 	hasRestatedHTMLOverflow,
+	matchesUncappedHTMLParse,
 	measureHTMLDepth,
 	mutateHTMLPolicyCollections,
 	readHostileAllowlistOutcome,
@@ -488,6 +489,15 @@ describe('setup - graph builders', () => {
 		)
 		expect(above).toEqual(['w1', 'w2', 'w3', 'w4'])
 		expect(past).toEqual(['w1', 'w4'])
+	})
+
+	it('accepts a parse that keeps the words of its uncapped tree and refuses one that closes otherwise', () => {
+		const readings = [
+			`${'<div>'.repeat(MAX_DEPTH)}a<p>b`,
+			`${'<div>'.repeat(MAX_DEPTH - 1)}<b>a<br></b>c`,
+			`<head>${'<div>'.repeat(MAX_DEPTH)}a<p>b`,
+		].map((source) => matchesUncappedHTMLParse(source))
+		expect(readings).toEqual([true, true, false])
 	})
 
 	it('describes the elements of a parse and leaves its text out', () => {

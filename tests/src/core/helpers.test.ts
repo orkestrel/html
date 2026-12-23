@@ -607,6 +607,21 @@ describe('scanning pieces', () => {
 		])
 	})
 
+	it.for([
+		[' / hidden', [{ name: 'hidden' }]],
+		['/hidden', [{ name: 'hidden' }]],
+		['/a/b / c=d', [{ name: 'a' }, { name: 'b' }, { name: 'c', value: 'd' }]],
+		[' a="b"/c', [{ name: 'a', value: 'b' }, { name: 'c' }]],
+		[' a=b/c/', [{ name: 'a', value: 'b/c/' }]],
+		['/', []],
+		[' / ', []],
+	] as const)(
+		'`scanAttributes` skips the solidus that separates names in %j',
+		([source, attributes]) => {
+			expect(scanAttributes(source)).toEqual(attributes)
+		},
+	)
+
 	it('`scanAttributes` minimizes an unterminated quoted value', () => {
 		expect(scanAttributes(' title="unterminated')).toEqual([{ name: 'title' }])
 	})
@@ -1022,6 +1037,40 @@ describe('sanitizeURL — URL-safety corpus', () => {
 		expect(matchesHTML(renderHTML(clean))).toBe(false)
 		expect(matchesHTML('<a href="ab.png">x</a>')).toBe(true)
 	})
+})
+
+describe('sanitizeURL — the characters and the cost of the judged form', () => {
+	it('refuses a scheme or slash pair that any stripped code point splits', () => {
+		const codes = [
+			...Array.from({ length: 0x21 }, (_, code) => code),
+			...Array.from({ length: 0x21 }, (_, index) => 0x7f + index),
+		]
+		const kept = codes.filter((code) => {
+			const splice = String.fromCharCode(code)
+			return [`java${splice}script:x`, `/${splice}/evil.dev`].some(
+				(value) => sanitizeURL(value, SAFE_URL_SCHEMES) !== '',
+			)
+		})
+		expect(kept).toEqual([])
+	})
+
+	it.for(['0', '9', '+', '.', '-'])('refuses an unlisted scheme that holds %s', (character) => {
+		expect(sanitizeURL(`x${character}y:z`, SAFE_URL_SCHEMES)).toBe('')
+	})
+
+	it('reads an inner run of spaces in time linear in its length', () => {
+		const [small = 0, large = 0] = [250_000, 1_000_000].map((length) => {
+			const value = `a${' '.repeat(length)}b`
+			const times = Array.from({ length: 7 }, () => {
+				const start = performance.now()
+				expect(sanitizeURL(value, SAFE_URL_SCHEMES)).toHaveLength(length + 2)
+				return performance.now() - start
+			})
+			return Math.min(...times)
+		})
+		// Linear work reads near 4 and quadratic work near 16.
+		expect(large / small).toBeLessThan(10)
+	}, 60_000)
 })
 
 describe('sanitizeURL — laws over every string of up to 4 URL tokens', () => {
@@ -2760,6 +2809,48 @@ describe('one pass past the depth cap', () => {
 		},
 	)
 
+	it.for([
+		['p', 'one x two three', 'one x two three'],
+		['b', 'onextwothree', 'onextwothree'],
+		['hr', 'one two three', 'one two three'],
+		['br', 'one two three', 'one two three'],
+		['form', 'onetwothree', 'onetwothree'],
+	] as const)(
+		'writes the boundary of a %s met again past the cap and none of its children',
+		([name, content, text]) => {
+			const shared: ElementNode = {
+				category: 'element',
+				name,
+				attributes: [],
+				children: [{ category: 'text', value: 'x' }],
+			}
+			const document = buildNestedHTMLDocument(MAX_DEPTH, [
+				{ category: 'text', value: 'one' },
+				shared,
+				{ category: 'text', value: 'two' },
+				shared,
+				{ category: 'text', value: 'three' },
+			])
+			expect(renderHTML(document)).toBe(buildNestedHTMLSource(MAX_DEPTH, content))
+			expect(renderText(document)).toBe(text)
+			expect(renderText(pruneDocument(document, (node) => [node])[0])).toBe(text)
+		},
+	)
+
+	it('hands a prune handler nothing for an element past the cap that holds no word and no boundary', () => {
+		const seen: HTMLNode[] = []
+		const document = buildNestedHTMLDocument(
+			MAX_DEPTH,
+			parseDocument('<form>x</form><b></b>').children,
+		)
+		pruneDocument(document, (node) => {
+			seen.push(node)
+			return [node]
+		})
+		expect(seen.filter((node) => node.category === 'text')).toEqual([])
+		expect(seen).toHaveLength(MAX_DEPTH + 1)
+	})
+
 	it('drops a handler-refused text that replaces an element past the cap', () => {
 		const document = buildNestedHTMLDocument(MAX_DEPTH, parseDocument('<b>a</b>').children)
 		const seen: HTMLNode[] = []
@@ -2784,6 +2875,34 @@ describe('one pass past the depth cap', () => {
 			return Math.min(...times)
 		})
 		// Linear work reads near 4 and quadratic work near 16.
+		expect(large / small).toBeLessThan(10)
+	}, 60_000)
+
+	it('renders alternating elements and nested documents in time linear in their levels', () => {
+		const [small = 0, large = 0] = [20_000, 80_000].map((levels) => {
+			const document = Array.from({ length: levels }).reduce<HTMLDocument>(
+				(inner) => ({
+					category: 'document',
+					children: [
+						{
+							category: 'element',
+							name: 'div',
+							attributes: [],
+							children: [{ category: 'text', value: 'w' }, inner],
+						},
+					],
+				}),
+				{ category: 'document', children: [] },
+			)
+			const times = Array.from({ length: 5 }, () => {
+				const start = performance.now()
+				const rendered = renderHTML(document)
+				const elapsed = performance.now() - start
+				expect(rendered.match(/w/g)).toHaveLength(levels)
+				return elapsed
+			})
+			return Math.min(...times)
+		})
 		expect(large / small).toBeLessThan(10)
 	}, 60_000)
 })

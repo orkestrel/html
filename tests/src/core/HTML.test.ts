@@ -295,18 +295,13 @@ describe('HTML - lazy provenance', () => {
 				const handle = new HTML(source).distill(options)
 				const oracle = distillBaselineHTML(parseBaselineHandle(source), options)
 				const label = `${name}${options === undefined ? '' : ' (wide)'}`
-				if (!isDeepStrictEqual(handle.document, oracle.document)) return [label]
-				expect({
-					label,
-					spans: readHTMLSpans(handle.document, (node) => handle.span(node)),
-				}).toEqual({
-					label,
-					spans: readHTMLSpans(oracle.document, (node) => oracle.spans.get(node)),
-				})
-				return []
+				const spans = readHTMLSpans(handle.document, (node) => handle.span(node))
+				const traced = readHTMLSpans(oracle.document, (node) => oracle.spans.get(node))
+				return isDeepStrictEqual([handle.document, spans], [oracle.document, traced]) ? [] : [label]
 			}),
 		)
 		// A wide allowlist unwraps no block, so only the default pass pads the article, nesting, page, and marquee inputs.
+		// The padded nesting text equals the oracle's and has no one source, so its span alone differs.
 		expect(changed).toEqual([
 			'urls/control splitting a scheme reference',
 			'urls/control splitting a scheme reference (wide)',
@@ -898,14 +893,27 @@ describe('HTML - sanitize floor', () => {
 		expect(renderHTML(page.sanitize().document)).toBe('<img alt="a portrait" width="4">')
 	})
 
-	// D2. A browser reads these four bodies as raw text, so a quoted close tag ends the element.
-	it('removes noembed, noframes, plaintext, and xmp whole under an allowlist that names them', () => {
-		const outputs = ['noembed', 'noframes', 'plaintext', 'xmp'].map((name) => {
-			const source = `<${name}><a title="</${name}><img src=x onerror=alert(1)>">r</a></${name}>`
-			const elements = [...SAFE_ELEMENTS, name]
-			return renderHTML(new HTML(source).sanitize({ elements }).document)
-		})
-		expect(outputs).toEqual(['', '', '', ''])
+	// D2. A quoted close tag ends a raw body, and the markup after it is live, so the floor reads it.
+	it.for([
+		['iframe', '<img>"&gt;r'],
+		['noembed', '<img>"&gt;r'],
+		['noframes', '<img>"&gt;r'],
+		['plaintext', ''],
+		['xmp', '<img>"&gt;r'],
+	] as const)('removes %s whole under an allowlist that names it', ([name, tail]) => {
+		const elements = [...SAFE_ELEMENTS, name]
+		const outputs = [
+			`<${name}><img src=x onerror=alert(1)></${name}>`,
+			`<${name}><a title="</${name}><img src=x onerror=alert(1)>">r</a></${name}>`,
+		].map((source) => renderHTML(new HTML(source).sanitize({ elements }).document))
+		expect(outputs).toEqual(['', tail])
+	})
+
+	it('strips the handler of the markup after a quoted close tag of a raw element', () => {
+		const page = new HTML('<xmp><a title="</xmp><img src=x onerror=alert(1)>">r</a></xmp>')
+		const output = renderHTML(page.sanitize({ elements: ['xmp', 'a', 'img'] }).document)
+		expect(output).toBe('<img>"&gt;r')
+		expect(output).not.toContain('onerror')
 	})
 
 	// Q3. A metadata element carries no body content, so unwrapping it would invent body text.
@@ -1517,23 +1525,20 @@ describe('content past the deepest parsed level', () => {
 			['aria-hidden p', '<p aria-hidden="true">SECRET<br>SECRET</p>'],
 			['display:none p', '<p style="display:none">SECRET</p>'],
 			['ix:hidden', '<ix:hidden><p>SECRET</p></ix:hidden>'],
-		].flatMap(([label = '', element = '']) =>
-			[65, 66].flatMap((level) => [
-				{ label, level, place: 'alone', body: element },
-				{ label, level, place: 'nested', body: `<section><i>${element}</i></section>` },
-			]),
-		),
-	)('refuses $label at level $level $place from every output', ({ level, body }) => {
+		].flatMap(([label = '', element = '']) => [
+			{ label, level: 65, depth: 64, body: element },
+			{ label, level: 66, depth: 65, body: element },
+			{ label, level: 67, depth: 64, body: `<section><i>${element}</i></section>` },
+			{ label, level: 68, depth: 65, body: `<section><i>${element}</i></section>` },
+		]),
+	)('refuses $label at level $level from every output', ({ depth, body }) => {
 		const source = `kept${body}tail`
 		const options = {
-			elements: [...SAFE_ELEMENTS, 'button', 'script', 'style', 'template', 'title'],
+			elements: [...SAFE_ELEMENTS, 'button', 'ix:hidden', 'script', 'style', 'template', 'title'],
 		}
 		const readings = [
-			['parsed', new HTML(buildNestedHTMLSource(level - 1, source))] as const,
-			[
-				'built',
-				new HTML(buildNestedHTMLDocument(level - 1, parseDocument(source).children)),
-			] as const,
+			['parsed', new HTML(buildNestedHTMLSource(depth, source))] as const,
+			['built', new HTML(buildNestedHTMLDocument(depth, parseDocument(source).children))] as const,
 		].flatMap(([path, page]) => [
 			[`${path} sanitize`, renderHTML(page.sanitize().document)],
 			[`${path} sanitize widened`, renderHTML(page.sanitize(options).document)],
@@ -1543,6 +1548,149 @@ describe('content past the deepest parsed level', () => {
 		])
 		expect(readings.filter(([, text = '']) => text.includes('SECRET'))).toEqual([])
 		expect(readings.filter(([, text = '']) => !/kept[^]*tail/.test(text))).toEqual([])
+	})
+
+	it.for(['<p / hidden>SECRET</p>', '<p/hidden>SECRET</p>'])(
+		'reads the hidden attribute after the solidus of %s',
+		(source) => {
+			expect(renderText(new HTML(source).distill().document)).toBe('')
+			const page = new HTML(buildNestedHTMLSource(MAX_DEPTH, `kept${source}`))
+			for (const document of [page.document, page.sanitize().document, page.distill().document]) {
+				expect(
+					renderHTML(document)
+						.replaceAll(/<[^>]*>/g, '')
+						.trim(),
+				).toBe('kept')
+				expect(renderText(document)).toBe('kept')
+			}
+		},
+	)
+
+	it('refuses the address of an `href` after a solidus', () => {
+		const page = new HTML('<a / href="javascript:x">y</a>')
+		expect(renderHTML(page.document)).toBe('<a href="javascript:x">y</a>')
+		expect(renderHTML(page.sanitize().document)).toBe('<a>y</a>')
+		const deep = new HTML(buildNestedHTMLSource(MAX_DEPTH, '<a / href="javascript:x">y</a>'))
+		expect(renderHTML(deep.sanitize().document)).toBe(buildNestedHTMLSource(MAX_DEPTH, 'y'))
+	})
+
+	it.for(['iframe', 'noembed', 'noframes', 'xmp'])(
+		'writes no text of a raw %s body at level 1 or past the cap',
+		(name) => {
+			const source = `<p>kept<${name}><p>SECRET</p></${name}>tail`
+			const [paragraph] = parseDocument(source).children
+			expect(paragraph).toMatchObject({
+				children: [
+					{ value: 'kept' },
+					{ name, children: [{ category: 'text', value: '<p>SECRET</p>' }] },
+					{ value: 'tail' },
+				],
+			})
+			const texts = [source, buildNestedHTMLSource(MAX_DEPTH, source)].flatMap((html) => {
+				const page = new HTML(html)
+				return [page, page.sanitize(), page.distill()].map(({ document }) => renderText(document))
+			})
+			expect(texts).toEqual(texts.map(() => 'kepttail'))
+		},
+	)
+
+	it.for([
+		{ tail: '<b>a<br></b>c', parsed: '<b>a </b>c', text: 'a c' },
+		{ tail: '<b><br></b>c', parsed: '<b> </b>c', text: 'c' },
+		{ tail: 'one<span><p>two</p></span>', parsed: 'one<span> two </span>', text: 'one two' },
+		{
+			tail: '<span>one<p>two</p></span>three',
+			parsed: '<span>one two </span>three',
+			text: 'one two three',
+		},
+		{
+			tail: '<span>one<p>two</p> </span>three',
+			parsed: '<span>one two </span>three',
+			text: 'one two three',
+		},
+		{ tail: '<p>one<b>two<br></b></p>three', parsed: '<p>onetwo</p>three', text: 'onetwo\nthree' },
+	])(
+		'keeps the word boundary at the edges of a level-64 element in $tail',
+		({ tail, parsed, text }) => {
+			const page = new HTML(buildNestedHTMLSource(MAX_DEPTH - 1, tail))
+			const twin = new HTML(buildNestedHTMLDocument(MAX_DEPTH - 1, parseDocument(tail).children))
+			expect(renderHTML(page.document)).toBe(buildNestedHTMLSource(MAX_DEPTH - 1, parsed))
+			expect(renderHTML(page.sanitize().document)).toBe(
+				buildNestedHTMLSource(MAX_DEPTH - 1, parsed),
+			)
+			expect(
+				[page, page.sanitize(), twin, twin.sanitize()].map((entry) => renderText(entry.document)),
+			).toEqual([text, text, text, text])
+		},
+	)
+
+	it.for([65, 66])('keeps a refused container met at level %i at its later position', (level) => {
+		const [shared] = parseDocument('<p hidden>w1</p>').children
+		if (shared === undefined) throw new Error('expected p')
+		const chain = buildNestedHTMLDocument(level - 1, [shared]).children
+		const page = new HTML({ category: 'document', children: [...chain, shared] })
+		expect([
+			renderText(page.sanitize().document),
+			renderText(page.document),
+			renderHTML(page.document).endsWith('<p hidden>w1</p>'),
+		]).toEqual(['w1', 'w1', true])
+	})
+
+	it('counts a nested document as a level in every reading', () => {
+		const inner = buildNestedHTMLDocument(40, parseDocument('kept<button>SECRET</button>').children)
+		const page = new HTML(buildNestedHTMLDocument(40, [inner]))
+		const readings = [page, page.sanitize()].flatMap(({ document }) => [
+			renderHTML(document),
+			renderText(document),
+		])
+		expect(readings.map((text) => text.replaceAll(/<\/?div>/g, '').trim())).toEqual(
+			readings.map(() => 'kept'),
+		)
+		const names: string[] = []
+		page.map((node) => {
+			if (node.category === 'element') names.push(node.name)
+			return node
+		})
+		expect(names).toEqual(Array.from({ length: MAX_DEPTH - 1 }, () => 'div'))
+	})
+
+	it('counts a nested document as a level in a walk', () => {
+		const inner = buildNestedHTMLDocument(40, parseDocument('kept<button>SECRET</button>').children)
+		const page = new HTML(buildNestedHTMLDocument(40, [inner]))
+		const names = [...page.walk()].flatMap((node) =>
+			node.category === 'element' ? [node.name] : [],
+		)
+		expect(names).toEqual(Array.from({ length: MAX_DEPTH }, () => 'div'))
+	})
+
+	it('counts a nested document as a level in a fold', () => {
+		const inner = buildNestedHTMLDocument(40, parseDocument('kept<button>SECRET</button>').children)
+		const page = new HTML(buildNestedHTMLDocument(40, [inner]))
+		const names = page.fold<readonly string[]>({
+			document: (_node, children) => children.flat(),
+			element: (node, children) => [node.name, ...children.flat()],
+			text: (node) => [node.value],
+			comment: () => [],
+			doctype: () => [],
+		})
+		expect(names).toEqual(Array.from({ length: MAX_DEPTH }, () => 'div'))
+	})
+
+	it('counts a nested document as a level in a span trace', () => {
+		const page = new HTML(buildNestedHTMLSource(40, '<button>SECRET</button>'))
+		const button = page.find(
+			(node): node is ElementNode => node.category === 'element' && node.name === 'button',
+		)
+		if (button === undefined) throw new Error('expected button')
+		const start = '<div>'.length * 40
+		const span = { start, end: start + '<button>SECRET</button>'.length }
+		const inner = buildNestedHTMLDocument(40, [button])
+		const mapped = page.map((node) => (node === button ? inner : node))
+		expect([page.span(button), mapped.span(inner), mapped.span(button)]).toEqual([
+			span,
+			span,
+			undefined,
+		])
 	})
 
 	it.for([

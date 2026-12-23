@@ -208,7 +208,14 @@ export const VOID_ELEMENTS: readonly string[] = Object.freeze([
  * // { category: 'element', name: 'script', attributes: [], children: [{ category: 'text', value: 'a<b>&amp;' }] }
  * ```
  */
-export const RAW_ELEMENTS: readonly string[] = Object.freeze(['script', 'style'])
+export const RAW_ELEMENTS: readonly string[] = Object.freeze([
+	'iframe',
+	'noembed',
+	'noframes',
+	'script',
+	'style',
+	'xmp',
+])
 
 /**
  * Lists the elements whose content is literal text - one text node up to the matching close
@@ -259,7 +266,7 @@ export const PREFORMATTED_ELEMENTS: readonly string[] = Object.freeze([
  * @remarks
  * A `head` start tag inside `head` keeps it open too. A text run's leading whitespace stays
  * in `head` and the rest lands after it. The `head` row of `IMPLIED_BARRIERS` keeps `head`
- * open beneath a `template` or a `noframes` element.
+ * open beneath a `template` element.
  *
  * @example
  * ```ts
@@ -408,8 +415,7 @@ export const IMPLIED_CLOSERS: Readonly<Record<string, readonly string[]>> = Obje
  * never acts as a mid-tree barrier there, while this parser stacks it and so it does here.
  * Namespace integration points are omitted because this AST has no namespaces. The `head`
  * row guards the `METADATA_ELEMENTS` close: a template's contents stay in `head` as in the
- * WHATWG "in template" mode, and `noframes` keeps its body in `head` the way a browser's
- * raw-text `noframes` does.
+ * WHATWG "in template" mode.
  *
  * @example
  * ```ts
@@ -455,15 +461,12 @@ export const IMPLIED_BARRIERS: Readonly<Record<string, readonly string[]>> = Obj
 		'header',
 		'hgroup',
 		'html',
-		'iframe',
 		'keygen',
 		'listing',
 		'main',
 		'marquee',
 		'menu',
 		'nav',
-		'noembed',
-		'noframes',
 		'noscript',
 		'object',
 		'ol',
@@ -483,7 +486,6 @@ export const IMPLIED_BARRIERS: Readonly<Record<string, readonly string[]>> = Obj
 		'thead',
 		'tr',
 		'ul',
-		'xmp',
 	]),
 	dt: Object.freeze([
 		'applet',
@@ -517,7 +519,6 @@ export const IMPLIED_BARRIERS: Readonly<Record<string, readonly string[]>> = Obj
 		'header',
 		'hgroup',
 		'html',
-		'iframe',
 		'keygen',
 		'li',
 		'listing',
@@ -525,8 +526,6 @@ export const IMPLIED_BARRIERS: Readonly<Record<string, readonly string[]>> = Obj
 		'marquee',
 		'menu',
 		'nav',
-		'noembed',
-		'noframes',
 		'noscript',
 		'object',
 		'ol',
@@ -546,7 +545,6 @@ export const IMPLIED_BARRIERS: Readonly<Record<string, readonly string[]>> = Obj
 		'thead',
 		'tr',
 		'ul',
-		'xmp',
 	]),
 	dd: Object.freeze([
 		'applet',
@@ -580,7 +578,6 @@ export const IMPLIED_BARRIERS: Readonly<Record<string, readonly string[]>> = Obj
 		'header',
 		'hgroup',
 		'html',
-		'iframe',
 		'keygen',
 		'li',
 		'listing',
@@ -588,8 +585,6 @@ export const IMPLIED_BARRIERS: Readonly<Record<string, readonly string[]>> = Obj
 		'marquee',
 		'menu',
 		'nav',
-		'noembed',
-		'noframes',
 		'noscript',
 		'object',
 		'ol',
@@ -609,7 +604,6 @@ export const IMPLIED_BARRIERS: Readonly<Record<string, readonly string[]>> = Obj
 		'thead',
 		'tr',
 		'ul',
-		'xmp',
 	]),
 	option: Object.freeze(['select']),
 	optgroup: Object.freeze(['select']),
@@ -621,7 +615,7 @@ export const IMPLIED_BARRIERS: Readonly<Record<string, readonly string[]>> = Obj
 	thead: Object.freeze(['html', 'table', 'template']),
 	tbody: Object.freeze(['html', 'table', 'template']),
 	tfoot: Object.freeze(['html', 'table', 'template']),
-	head: Object.freeze(['noframes', 'template']),
+	head: Object.freeze(['template']),
 })
 
 /**
@@ -856,8 +850,8 @@ export const URL_ATTRIBUTES: readonly string[] = Object.freeze([
  * ```ts
  * import { HTML, renderHTML } from '@orkestrel/html'
  *
- * const page = new HTML('<xmp><a title="</xmp><img src=x onerror=alert(1)>">r</a></xmp>')
- * renderHTML(page.sanitize({ elements: ['xmp', 'a', 'img'] }).document) // ''
+ * const page = new HTML('<xmp><img src=x onerror=alert(1)></xmp>')
+ * renderHTML(page.sanitize({ elements: ['xmp', 'img'] }).document) // ''
  * ```
  */
 export const UNSAFE_ELEMENTS: readonly string[] = Object.freeze([

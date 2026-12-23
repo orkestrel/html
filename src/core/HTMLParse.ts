@@ -52,8 +52,9 @@ import {
  * spans than the host holds in one collection - one for each element, comment, and doctype,
  * one for each text piece before adjacent pieces merge, and one for the document - the map
  * is empty and the document is complete. A start tag opened past {@link MAX_DEPTH} whose name
- * the host cannot index opens nothing, so its close tag matches as if it were absent and its
- * text is kept.
+ * the host cannot index opens nothing, so its close tag matches as if it were absent. When
+ * {@link matchesRefusedElement} accepts that tag, or a refused element is open around it, the
+ * walk ends there and drops the rest of the input.
  *
  * @example
  * ```ts
@@ -87,8 +88,8 @@ export class HTMLParse implements HTMLParseInterface {
 	#index = 0
 	// Holds the overflow index of the outermost refused element open past the cap; its text is dropped.
 	#refused: number | undefined
-	// Holds true from a word boundary past the cap until the next text.
-	#apart = false
+	// Holds the offset of the first word boundary past the cap that no text has followed yet.
+	#apart: number | undefined
 	// Latches after a tag scan before a letter fails, because no later `>` then sits outside a closed quote.
 	#exhausted = false
 
@@ -197,27 +198,29 @@ export class HTMLParse implements HTMLParseInterface {
 					current.children.push(element)
 					this.#record(element, projectSpan(this.#shifts, tokenStart, tag.next))
 				} else if (!matchesRefusedElement(element)) {
-					this.#part(tag.name)
+					this.#part(tag.name, tokenStart)
 				}
 				continue
 			}
 			if (this.#stack.length > MAX_DEPTH) {
-				const positions = this.#overflowPositions.get(tag.name)
+				const { name, attributes } = tag
+				const refused =
+					this.#refused !== undefined ||
+					matchesRefusedElement({ category: 'element', name, attributes, children: [] })
+				const positions = this.#overflowPositions.get(name)
 				if (positions === undefined) {
 					const overflow = this.#overflow.length
 					// A name the host cannot index stays unopened, so every overflow entry keeps its index entry.
-					if (!attempt(() => this.#overflowPositions.set(tag.name, [overflow])).success) continue
+					// No close tag can then end a refusal, so the walk ends there.
+					if (!attempt(() => this.#overflowPositions.set(name, [overflow])).success) {
+						if (refused) this.#index = this.#source.length
+						continue
+					}
 				} else {
 					positions.push(this.#overflow.length)
 				}
-				if (this.#refused === undefined) {
-					const { name, attributes } = tag
-					if (matchesRefusedElement({ category: 'element', name, attributes, children: [] })) {
-						this.#refused = this.#overflow.length
-					} else {
-						this.#part(name)
-					}
-				}
+				if (!refused) this.#part(name, tokenStart)
+				else this.#refused ??= this.#overflow.length
 				this.#overflow.push(tag.name)
 				continue
 			}
@@ -282,17 +285,23 @@ export class HTMLParse implements HTMLParseInterface {
 	#append(value: string, start: number, end: number): void {
 		const parent = this.#stack[this.#stack.length - 1]
 		if (parent === undefined || this.#refused !== undefined || value === '') return
-		const last = parent.children[parent.children.length - 1]
 		const spaced =
-			!this.#apart ||
-			last === undefined ||
+			this.#apart === undefined ||
 			HTML_WHITESPACE.includes(value.charAt(0)) ||
-			(last.category === 'text' &&
-				HTML_WHITESPACE.includes(last.value.charAt(last.value.length - 1)))
+			(parent.children.length === 0 && BLOCK_ELEMENTS.includes(parent.name)) ||
+			this.#trails(parent.children)
 		const node: TextNode = { category: 'text', value: spaced ? value : ` ${value}` }
-		this.#apart = false
+		this.#apart = undefined
 		parent.children.push(node)
 		this.#record(node, projectSpan(this.#shifts, start, end))
+	}
+
+	#trails(children: readonly HTMLNode[]): boolean {
+		const last = children[children.length - 1]
+		return (
+			last?.category === 'text' &&
+			HTML_WHITESPACE.includes(last.value.charAt(last.value.length - 1))
+		)
 	}
 
 	// Adds a comment or doctype, and drops one inside an element past the cap.
@@ -305,10 +314,22 @@ export class HTMLParse implements HTMLParseInterface {
 	}
 
 	// Marks a word boundary where a kept block or `br` past the cap starts or ends.
-	#part(name: string): void {
+	#part(name: string, start: number): void {
 		if (this.#refused === undefined && (name === 'br' || BLOCK_ELEMENTS.includes(name))) {
-			this.#apart = true
+			this.#apart ??= start
 		}
+	}
+
+	// Writes the pending boundary into an inline element that closes; a block is its own boundary.
+	#settle(end: number): void {
+		const parent = this.#stack[this.#stack.length - 1]
+		if (this.#apart === undefined || parent === undefined) return
+		if (!BLOCK_ELEMENTS.includes(parent.name) && !this.#trails(parent.children)) {
+			const node: TextNode = { category: 'text', value: ' ' }
+			parent.children.push(node)
+			this.#record(node, projectSpan(this.#shifts, this.#apart, end))
+		}
+		this.#apart = undefined
 	}
 
 	#blank(start: number, end: number): number {
@@ -352,10 +373,10 @@ export class HTMLParse implements HTMLParseInterface {
 			const positions = this.#overflowPositions.get(removed)
 			positions?.pop()
 			if (positions?.length === 0) this.#overflowPositions.delete(removed)
-			this.#part(removed)
+			this.#part(removed, end)
 			if (this.#refused === this.#overflow.length) this.#refused = undefined
 		}
-		if (this.#stack.length > stackTarget) this.#apart = false
+		if (this.#stack.length > stackTarget) this.#settle(end)
 		while (this.#stack.length > stackTarget) {
 			const removed = this.#stack.pop()
 			if (removed === undefined) continue

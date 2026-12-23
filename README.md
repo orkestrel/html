@@ -17,7 +17,7 @@ recovery. Part of the `@orkestrel` line.
   rewriting, folding, streaming, sanitizing, and rendering are all operations over it.
 - **A real security floor.** `sanitize` removes unsafe subtrees whole, strips every handler and
   styling attribute, and decodes a URL before judging its scheme — whatever the options say.
-- **Bounded by design.** Every traversal and renderer is iterative and depth-capped, so malformed
+- **Bounded by design.** Every traversal and renderer is iterative, so malformed
   input degrades instead of exhausting the stack.
 
 ## Install

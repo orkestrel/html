@@ -738,6 +738,8 @@ export function buildURLSafetyCorpus(): readonly URLSafetyCase[] {
 		// cannot hide a scheme from the allowlist check.
 		{ group: 'controls', name: 'tab-spliced scheme', source: 'java\tscript:alert(1)' },
 		{ group: 'controls', name: 'newline-spliced scheme', source: 'java\nscript:alert(1)' },
+		{ group: 'controls', name: 'CR-spliced scheme', source: 'java\rscript:alert(1)' },
+		{ group: 'controls', name: 'DEL-spliced scheme', source: 'java\u007Fscript:alert(1)' },
 		{ group: 'controls', name: 'NUL-spliced scheme', source: 'java\u0000script:alert(1)' },
 		{ group: 'controls', name: 'C1-spliced scheme', source: 'java\u0085script:alert(1)' },
 		{ group: 'controls', name: 'slash-spliced protocol-relative', source: '/\t/evil.dev' },
@@ -871,6 +873,7 @@ export function buildURLSafetyCorpus(): readonly URLSafetyCase[] {
 			value: '/docs/page',
 		},
 		{ group: 'verbatim', name: 'inner tab', source: 'a\tb.png', value: 'ab.png' },
+		{ group: 'verbatim', name: 'inner carriage return', source: 'a\rb.png', value: 'ab.png' },
 	]
 }
 
@@ -2654,7 +2657,7 @@ export function decodeEntitiesOracle(value: string): string {
 
 // ── scanAttributes oracle (bec4eac) ──────────────────────────────────────────
 
-/** Reproduces the bec4eac `scanAttributes`, one reduce step per character. */
+/** Reproduces the bec4eac `scanAttributes`, one reduce step per character, except that it reads on past a solidus. */
 export function scanAttributesOracle(source: string): readonly HTMLAttribute[] {
 	const attributes: HTMLAttribute[] = []
 	const names = new Map<string, number>()
@@ -2663,7 +2666,7 @@ export function scanAttributesOracle(source: string): readonly HTMLAttribute[] {
 		const start = scanHTMLIndexOracle(next, source.length, (index) =>
 			HTML_WHITESPACE.includes(source[index] ?? ''),
 		)
-		if (start >= source.length || source[start] === '/') return source.length
+		if (start >= source.length) return source.length
 		const end = scanHTMLIndexOracle(start, source.length, (index) => {
 			const character = source[index] ?? ''
 			return (
@@ -3384,8 +3387,8 @@ export function isHTMLRecoveryTrigger(source: string): boolean {
 
 /**
  * Builds seeded start- and close-tag sequences over the `IMPLIED_CLOSERS` keys, their closers,
- * and their `IMPLIED_BARRIERS` rows, each tag followed by text, with every second sequence
- * nested beneath enough `div` elements to reach depth overflow.
+ * their `IMPLIED_BARRIERS` rows, and `RAW_ELEMENTS`, each tag followed by text, with every second
+ * sequence nested beneath enough `div` elements to reach depth overflow.
  *
  * @param count - The number of sequences
  * @param seed - The generator seed
@@ -3396,6 +3399,7 @@ export function buildHTMLImpliedSources(count: number, seed: number): readonly s
 		...new Set([
 			...Object.entries(IMPLIED_CLOSERS).flatMap(([open, closers]) => [open, ...closers]),
 			...Object.values(IMPLIED_BARRIERS).flat(),
+			...RAW_ELEMENTS,
 		]),
 	]
 	const random = seededRandom(seed)
@@ -3465,7 +3469,7 @@ export function hasRestatedHTMLOverflow(document: HTMLDocument): boolean {
 }
 
 /**
- * Builds seeded tag sequences beneath 63 `div` elements, a numbered word after each tag, over
+ * Builds seeded tag sequences beneath 63 `div` elements, a numbered word after most tags, over
  * ordinary, block, void, raw, literal, unsafe, and hidden elements and comments.
  *
  * @param count - The number of sequences
@@ -3478,7 +3482,7 @@ export function buildHTMLOverflowSources(count: number, seed: number): readonly 
 			`<${name}>`,
 			`</${name}>`,
 		]),
-		...['script', 'style', 'title', 'textarea'].map((name) => `<${name}>w0</${name}>`),
+		...['script', 'style', 'title', 'textarea', 'iframe'].map((name) => `<${name}><p>w0</${name}>`),
 		'<p hidden>',
 		'<b aria-hidden="true">',
 		'<i style="display:none">',
@@ -3489,7 +3493,7 @@ export function buildHTMLOverflowSources(count: number, seed: number): readonly 
 	return Array.from({ length: count }, () => {
 		const tags = Array.from({ length: 2 + Math.floor(random() * 10) }, (_, index) => {
 			const unit = units[Math.floor(random() * units.length)] ?? ''
-			return `${unit}w${index + 1}`
+			return random() < 0.3 ? unit : `${unit}w${index + 1}`
 		})
 		return `${'<div>'.repeat(MAX_DEPTH - 1)}${tags.join('')}`
 	})
@@ -3749,7 +3753,7 @@ export function collectParserMatrixCases(): readonly MatrixCase[] {
 		['metadataStart', '<link rel=token>'],
 		['metadataStart', '<noscript name=token>'],
 		['barrierStart', '<template name=token>'],
-		['barrierStart', '<noframes name=token>'],
+		['metadataStart', '<noframes name=token></noframes>'],
 		['headStart', '<head name=token>'],
 		['otherStart', '<p name=token>'],
 		['otherStart', '<div name=token>'],

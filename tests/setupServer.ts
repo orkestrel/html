@@ -173,7 +173,7 @@ function collectSanitizeCases(): readonly MatrixCase[] {
 			observed: {
 				disposition: 'dropped',
 				rendered: formatRenderedOutput(
-					createHTML('<xmp><a title="</xmp><img src=x onerror=alert(1)>">r</a></xmp>').sanitize({
+					createHTML('<xmp><img src=x onerror=alert(1)></xmp>').sanitize({
 						elements: ['xmp', 'a', 'img'],
 					}).document,
 				),

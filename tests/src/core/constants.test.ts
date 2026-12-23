@@ -223,7 +223,7 @@ describe('behavioral collection invariants', () => {
 
 	it('defines the scope barriers for every implied-close entry', () => {
 		expect(Object.keys(IMPLIED_BARRIERS)).toEqual([...Object.keys(IMPLIED_CLOSERS), 'head'])
-		expect(IMPLIED_BARRIERS.head).toEqual(['noframes', 'template'])
+		expect(IMPLIED_BARRIERS.head).toEqual(['template'])
 		expect(IMPLIED_BARRIERS.p).toEqual([
 			'applet',
 			'button',
@@ -267,15 +267,12 @@ describe('behavioral collection invariants', () => {
 			'header',
 			'hgroup',
 			'html',
-			'iframe',
 			'keygen',
 			'listing',
 			'main',
 			'marquee',
 			'menu',
 			'nav',
-			'noembed',
-			'noframes',
 			'noscript',
 			'object',
 			'ol',
@@ -295,7 +292,6 @@ describe('behavioral collection invariants', () => {
 			'thead',
 			'tr',
 			'ul',
-			'xmp',
 		])
 		expect(IMPLIED_BARRIERS.dt).toEqual([
 			'applet',
@@ -329,7 +325,6 @@ describe('behavioral collection invariants', () => {
 			'header',
 			'hgroup',
 			'html',
-			'iframe',
 			'keygen',
 			'li',
 			'listing',
@@ -337,8 +332,6 @@ describe('behavioral collection invariants', () => {
 			'marquee',
 			'menu',
 			'nav',
-			'noembed',
-			'noframes',
 			'noscript',
 			'object',
 			'ol',
@@ -358,7 +351,6 @@ describe('behavioral collection invariants', () => {
 			'thead',
 			'tr',
 			'ul',
-			'xmp',
 		])
 		expect(IMPLIED_BARRIERS.dd).toEqual(IMPLIED_BARRIERS.dt)
 		expect(IMPLIED_BARRIERS.option).toEqual(['select'])
@@ -368,6 +360,15 @@ describe('behavioral collection invariants', () => {
 		for (const open of ['td', 'th', 'tr', 'thead', 'tbody', 'tfoot']) {
 			expect(IMPLIED_BARRIERS[open]).toEqual(['html', 'table', 'template'])
 		}
+	})
+
+	it('lists no raw or literal element as a scope barrier', () => {
+		const swallowed = [...RAW_ELEMENTS, ...LITERAL_ELEMENTS]
+		expect(
+			Object.entries(IMPLIED_BARRIERS).flatMap(([open, barriers]) =>
+				barriers.filter((name) => swallowed.includes(name)).map((name) => `${open}/${name}`),
+			),
+		).toEqual([])
 	})
 
 	it('lists the head-keeping metadata start tags and the preformatted elements', () => {

@@ -6,6 +6,7 @@ import {
 	parseProvenance,
 	parseStartTag,
 	renderHTML,
+	renderText,
 	scanAttributes,
 } from '@src/core'
 import { expect, it } from 'vitest'
@@ -232,6 +233,42 @@ it(
 		await bench('parseDocument — 2^24 + 1 distinct names past MAX_DEPTH, one cold call', {}, () => {
 			expect(renderHTML(parseDocument(source))).toBe(
 				`${'<div>'.repeat(MAX_DEPTH)}tail${'</div>'.repeat(MAX_DEPTH)}`,
+			)
+		}).run(coldOptions)
+	},
+)
+
+it.for([
+	{
+		label: 'an unsafe element',
+		lead: '',
+		count: limitCount,
+		tail: '<template>SECRET</template>tail',
+	},
+	{ label: 'a hidden element', lead: '', count: limitCount, tail: '<p hidden>SECRET</p>tail' },
+	{
+		label: 'an ordinary element inside a refused one',
+		lead: '<form>',
+		count: limitCount - 1,
+		tail: '<div>SECRET</div>SECRET',
+	},
+])(
+	'HTML — keeps no word after $label the full name index refuses past `MAX_DEPTH`',
+	limitTimeout,
+	async ({ lead, count, tail }, { bench }) => {
+		const names = Array.from({ length: count }, (_, index) => `<q-${index.toString(36)}>`).join('')
+		const source = `${'<div>'.repeat(MAX_DEPTH)}kept${lead}${names}${tail}`
+		await bench('HTML — a full name index past MAX_DEPTH, one cold call', {}, () => {
+			const page = new HTML(parseDocument(source))
+			const readings = [
+				renderHTML(page.document),
+				renderHTML(page.sanitize().document),
+				renderHTML(page.distill().document),
+				renderText(page.document),
+				renderText(page.sanitize().document),
+			]
+			expect(readings.map((reading) => reading.replaceAll(/<[^>]*>/g, '').trim())).toEqual(
+				readings.map(() => 'kept'),
 			)
 		}).run(coldOptions)
 	},
