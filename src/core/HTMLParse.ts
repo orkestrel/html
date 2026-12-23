@@ -91,8 +91,6 @@ export class HTMLParse implements HTMLParseInterface {
 	#refused: number | undefined
 	// Holds the offset of the first word boundary past the cap that no text has followed yet.
 	#apart: number | undefined
-	// Latches after a tag scan before a letter fails, so no later tag scan reads to the end of input again.
-	#exhausted = false
 
 	constructor(html: string, options?: HTMLParseOptions) {
 		const [source, shifts] = normalizeSource(html)
@@ -149,10 +147,10 @@ export class HTMLParse implements HTMLParseInterface {
 				)
 				continue
 			}
-			const tag = this.#exhausted ? undefined : scanTag(this.#source, this.#index)
+			const tag = scanTag(this.#source, this.#index)
 			if (tag === undefined) {
-				if (named >= 97 && named <= 122) this.#exhausted = true
-				const end = this.#source.indexOf('>', this.#index + 1)
+				// A tag that starts with a letter and has no end is incomplete, so the walk ends with it.
+				const end = named >= 97 && named <= 122 ? -1 : this.#source.indexOf('>', this.#index + 1)
 				this.#index = end < 0 ? this.#source.length : end + 1
 				continue
 			}

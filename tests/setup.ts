@@ -2849,7 +2849,7 @@ export function parseStartTagOracle(html: string, offset: number): HTMLStartTag 
 
 // ── scanTag oracle (bec4eac) ─────────────────────────────────────────────────
 
-/** Reproduces the bec4eac `scanTag`, one part object per attribute, except that a quotation mark opens a value only after `=` and optional white space. */
+/** Reproduces the bec4eac `scanTag`, one part object per attribute, except that a quotation mark opens a value only after `=` and optional white space, and a value that closes is read whole. */
 export function scanTagOracle(html: string, offset: number): HTMLTag | undefined {
 	if (html[offset] !== '<') return undefined
 	const final = html[offset + 1] === '/'
@@ -2904,19 +2904,14 @@ export function scanTagOracle(html: string, offset: number): HTMLTag | undefined
 			parts.push({ next, value: html.slice(index, next) })
 			continue
 		}
-		const end = scanHTMLIndexOracle(valueStart + 1, html.length, (position) => {
-			return html[position] !== quote && html[position] !== '<'
-		})
-		if (html[end] === quote) {
-			parts.push({ next: end + 1, value: html.slice(index, end + 1) })
+		const closed = /(["'])(?:(?!\1)[^])*\1(?=[\t\n\f\r />])|"[^"<]*"|'[^'<]*'/y
+		closed.lastIndex = valueStart
+		if (closed.test(html)) {
+			parts.push({ next: closed.lastIndex, value: html.slice(index, closed.lastIndex) })
 			continue
 		}
-		const first = html.indexOf('>', valueStart + 1)
-		const recovery =
-			first >= 0 && first < end
-				? first
-				: scanHTMLIndexOracle(end, html.length, (position) => html[position] !== '>')
-		if (html[recovery] !== '>') return undefined
+		const recovery = html.indexOf('>', valueStart + 1)
+		if (recovery < 0) return undefined
 		const source = [...parts.map((part) => part.value), html.slice(index, recovery)].join('')
 		return {
 			name,
@@ -3011,7 +3006,7 @@ export function scanDoctypeOracle(html: string, offset: number): HTMLScan<Doctyp
 
 // ── scanRawText oracle (bec4eac) ─────────────────────────────────────────────
 
-/** Reproduces the bec4eac `scanRawText`, which closes only before `>` or whitespace. */
+/** Reproduces the bec4eac `scanRawText`, which closes only before `>` or whitespace, except that `scanTagOracle` ends the close tag. */
 export function scanRawTextOracle(
 	html: string,
 	offset: number,
@@ -3019,7 +3014,11 @@ export function scanRawTextOracle(
 	entities = false,
 ): HTMLRawText {
 	const marker = `</${lowercaseASCIIOracle(name)}`
-	const attempts: Array<{ readonly next: number; readonly span: HTMLSpan | undefined }> = []
+	const attempts: Array<{
+		readonly next: number
+		readonly span: HTMLSpan | undefined
+		readonly closed?: boolean
+	}> = []
 	if (offset < html.length) {
 		const start = Math.max(0, Math.trunc(offset))
 		for (const match of html.slice(start).matchAll(/</g)) {
@@ -3035,9 +3034,12 @@ export function scanRawTextOracle(
 				attempts.push({ next: candidate + marker.length, span: undefined })
 				continue
 			}
-			const end = html.indexOf('>', candidate + marker.length)
-			if (end < 0) break
-			attempts.push({ next: end + 1, span: { start: offset, end: candidate } })
+			const tag = scanTagOracle(html, candidate)
+			attempts.push({
+				next: tag?.next ?? html.length,
+				span: { start: offset, end: candidate },
+				closed: tag !== undefined,
+			})
 			break
 		}
 	}
@@ -3048,13 +3050,13 @@ export function scanRawTextOracle(
 		node: { category: 'text', value: entities ? decodeEntitiesOracle(value) : value },
 		span,
 		next: found?.next ?? html.length,
-		closed: found !== undefined,
+		closed: found?.closed ?? false,
 	}
 }
 
 // ── parseProvenance oracle (bec4eac) ─────────────────────────────────────────
 
-/** Reproduces the bec4eac `HTMLParse` walk over the bec4eac tokenizer oracles. */
+/** Reproduces the bec4eac `HTMLParse` walk over the bec4eac tokenizer oracles, except that a named tag with no end ends the walk. */
 export class HTMLParseOracle {
 	readonly #source: string
 	readonly #offsets: readonly number[]
@@ -3145,8 +3147,10 @@ export class HTMLParseOracle {
 			}
 			const tag = scanTagOracle(this.#source, this.#index)
 			if (tag === undefined) {
-				const end = this.#source.indexOf('>', this.#index + 1)
-				this.#index = end < 0 ? this.#source.length : end + 1
+				const nameless = /<\/(?![A-Za-z])[^>]*>/y
+				nameless.lastIndex = this.#index
+				if (!nameless.test(this.#source)) break
+				this.#index = nameless.lastIndex
 				continue
 			}
 			this.#index = tag.next
@@ -3330,7 +3334,7 @@ export function parseProvenanceOracle(html: string): HTMLParseResult {
 
 /**
  * Builds the parse differential's source corpus: the `buildHTMLRoundtripCorpus` sources, then
- * the inputs that reach the latch, the CRLF shifts, and implied closes in depth overflow.
+ * repeated quoted-`>` tags, the CRLF shifts, and implied closes in depth overflow.
  *
  * @returns Source strings for the parse differential
  */
@@ -3387,9 +3391,9 @@ export function buildHTMLDifferentialSources(): readonly string[] {
 
 /**
  * Reports whether a source holds a token whose answer D1, D3, Q4, or Q5 changes: a doctype
- * with a quote before its first `>`, a raw or literal close tag followed by `/` or by
- * whitespace with no later `>`, a `head` start tag, or a preformatted start tag followed by a
- * newline, a carriage return, or a line-feed reference.
+ * with a quote before its first `>`, a raw or literal close tag followed by `/`, a `head` start
+ * tag, or a preformatted start tag followed by a newline, a carriage return, or a line-feed
+ * reference.
  *
  * @param source - The parse input
  * @returns True if the source lies in the differential's named filter; false otherwise
@@ -3397,7 +3401,7 @@ export function buildHTMLDifferentialSources(): readonly string[] {
 export function isHTMLRecoveryTrigger(source: string): boolean {
 	return (
 		/<!doctype[^>]*["']/i.test(source) ||
-		/<\/(?:script|style|textarea|title)(?:\/|[\t\n\f\r ][^>]*$)/i.test(source) ||
+		/<\/(?:script|style|textarea|title)\//i.test(source) ||
 		/<head(?:[\t\n\f\r />]|$)/i.test(source) ||
 		/<(?:listing|pre|textarea)\b[^>]*>(?:\n|\r|&#0*10;|&#x0*a;|&NewLine;)/i.test(source)
 	)
@@ -3516,6 +3520,30 @@ export function buildHTMLOverflowSources(count: number, seed: number): readonly 
 		})
 		return `${'<div>'.repeat(MAX_DEPTH - 1)}${tags.join('')}`
 	})
+}
+
+/**
+ * Builds seeded sources from pieces of tags whose end a quoted value, a `<`, or the end of
+ * input decides, over ordinary, raw, and literal elements.
+ *
+ * @param count - The number of sources
+ * @param seed - The generator seed
+ * @returns The generated sources
+ */
+export function buildHTMLTagEndSources(count: number, seed: number): readonly string[] {
+	const pieces = [
+		...['<p', '<a', '</p', '</a', '<style>', '<title>', '<textarea>'],
+		...['</style', '</title', '</textarea', '<p hidden b="x>SECRET" ', '<a b=">" '],
+		...[' a"', ' /', ' =x="', '="x', ' title="a<b>c"', " b='x<y>SECRET'", ' b="', " c='"],
+		...[' hidden', 'SECRET', 'tail', '"', "'", '<', '>', '>', ' ', '/'],
+	]
+	const random = seededRandom(seed)
+	return Array.from({ length: count }, () =>
+		Array.from(
+			{ length: 4 + Math.floor(random() * 10) },
+			() => pieces[Math.floor(random() * pieces.length)] ?? '',
+		).join(''),
+	)
 }
 
 /**

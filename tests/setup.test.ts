@@ -28,6 +28,7 @@ import {
 	buildHTMLPageInput,
 	buildHTMLRoundtripCorpus,
 	buildHTMLSanitizerCorpus,
+	buildHTMLTagEndSources,
 	buildHostileHTMLAllowlists,
 	buildHostileHTMLNode,
 	buildHostileHTMLPrototype,
@@ -60,6 +61,8 @@ import {
 	restoreHTMLPolicyCollections,
 	returnHTMLNonIterator,
 	scanDoctypeOracle,
+	scanRawTextOracle,
+	scanTagOracle,
 	throwHostileHTMLAccess,
 	TEST_SEED,
 	throwHostileHTMLGetter,
@@ -520,6 +523,58 @@ describe('setup - graph builders', () => {
 			node: { category: 'doctype', name: 'html', public: 'a>b', system: 'c>d' },
 			next: 33,
 		})
+	})
+
+	it('reads a closed quoted value whole in the tag oracle and recovers an open one at the next `>`', () => {
+		const ends = [
+			'<p a" b="x<y>z">',
+			"</p b='x<y>z'>",
+			'<p b="xy>z"c>',
+			'<p b="x<y>z"c>',
+			'<p b="x>y<i>',
+			'<p b="x>y" ',
+		].map((source) => scanTagOracle(source, 0)?.next)
+		expect(ends).toEqual([16, 14, 13, 10, 8, undefined])
+	})
+
+	it('ends a raw close tag after its quoted value in the raw text oracle', () => {
+		const readings = ['a</style b="x>y">z', 'a</style <fake>>z', 'a</style b="x>y" ', 'a'].map(
+			(source) => {
+				const { node, next, closed } = scanRawTextOracle(source, 0, 'style')
+				return [node.value, next, closed]
+			},
+		)
+		expect(readings).toEqual([
+			['a', 17, true],
+			['a', 15, true],
+			['a', 17, false],
+			['a', 1, false],
+		])
+	})
+
+	it('ends the walk of the parse oracle at a named tag with no end', () => {
+		const trees = ['a<p b="x>y" ', 'a<a b=">" <p ="x hidden>y"', 'a</ "x>b', 'a</'].map(
+			(source) => parseProvenanceOracle(source)[0].children,
+		)
+		expect(trees).toEqual([
+			[{ category: 'text', value: 'a' }],
+			[{ category: 'text', value: 'a' }],
+			[{ category: 'text', value: 'ab' }],
+			[{ category: 'text', value: 'a' }],
+		])
+	})
+
+	it('generates sources whose tags end after a quoted `>`, at a `<`, and never', () => {
+		const sources = buildHTMLTagEndSources(200, TEST_SEED)
+		expect(buildHTMLTagEndSources(200, TEST_SEED)).toEqual(sources)
+		expect(sources).toHaveLength(200)
+		const ends = sources.flatMap((source) =>
+			Array.from(source.matchAll(/<\/?[ap]/g), (match) => {
+				const next = scanTagOracle(source, match.index)?.next
+				return next === undefined ? 'never' : next === source.indexOf('>', match.index) + 1
+			}),
+		)
+		expect(new Set(ends)).toEqual(new Set(['never', true, false]))
 	})
 
 	it('describes the elements of a parse and leaves its text out', () => {

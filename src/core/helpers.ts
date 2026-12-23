@@ -861,8 +861,10 @@ export function parseStartTag(html: string, offset: number): HTMLStartTag | unde
  * Scans one complete start or close tag.
  *
  * @remarks
- * A trailing solidus is dropped rather than recorded, and an unterminated quoted value
- * recovers at the next `>` instead of trusting the markup that follows it.
+ * A trailing solidus is dropped rather than recorded. The tag ends at the first `>` outside a
+ * quoted value. A quoted value with no closing mark, or with a `<` before a closing mark that no
+ * white space, `/`, or `>` follows, recovers at the next `>` instead of trusting the markup
+ * that follows it.
  *
  * @param html - The normalized HTML source
  * @param offset - The offset of the opening `<`
@@ -895,13 +897,13 @@ export function scanTag(html: string, offset: number): HTMLTag | undefined {
 		return (folded >= 97 && folded <= 122) || (code >= 48 && code <= 58) || code === 45
 	})
 	const name = lowercaseASCII(html.slice(start, attributesStart))
-	let quote = 0
-	let quoteStart = attributesStart
 	// Names the place outside a quoted value: between attributes, in or after a name, before or in a bare value.
 	let place: 'between' | 'name' | 'after' | 'value' | 'bare' = 'between'
-	for (let index = attributesStart; index < html.length; index += 1) {
+	let next = attributesStart
+	for (let index = attributesStart; index < html.length; index = next) {
 		const code = html.charCodeAt(index)
-		if (quote === 0 && code === 62) {
+		next = index + 1
+		if (code === 62) {
 			if (final) return { name, attributes: [], final, next: index + 1 }
 			const source = html.slice(attributesStart, index)
 			const trailing = scanHTMLIndex(0, source.length, (position) => {
@@ -917,15 +919,30 @@ export function scanTag(html: string, offset: number): HTMLTag | undefined {
 					: source
 			return { name, attributes: scanAttributes(attributes), final, next: index + 1 }
 		}
-		if (quote !== 0) {
-			if (code === 60) break
-			if (code === quote) {
-				quote = 0
-				place = 'between'
+		if (place === 'value' && (code === 34 || code === 39)) {
+			const mark = html.indexOf(code === 34 ? '"' : "'", index + 1)
+			const delimiter = html.charCodeAt(mark + 1)
+			const separated =
+				delimiter === 62 ||
+				delimiter === 47 ||
+				delimiter === 32 ||
+				(delimiter >= 9 && delimiter <= 13 && delimiter !== 11)
+			if (
+				mark < 0 ||
+				(!separated &&
+					scanHTMLIndex(index + 1, mark, (position) => html.charCodeAt(position) !== 60) < mark)
+			) {
+				const recovery = html.indexOf('>', index + 1)
+				if (recovery < 0) return undefined
+				return {
+					name,
+					attributes: final ? [] : scanAttributes(html.slice(attributesStart, recovery)),
+					final,
+					next: recovery + 1,
+				}
 			}
-		} else if (place === 'value' && (code === 34 || code === 39)) {
-			quote = code
-			quoteStart = index
+			next = mark + 1
+			place = 'between'
 		} else if (code === 32 || (code >= 9 && code <= 13 && code !== 11)) {
 			if (place === 'name') place = 'after'
 			else if (place === 'bare') place = 'between'
@@ -937,15 +954,7 @@ export function scanTag(html: string, offset: number): HTMLTag | undefined {
 			place = code === 61 && place !== 'between' ? 'value' : 'name'
 		}
 	}
-	if (quote === 0) return undefined
-	const recovery = html.indexOf('>', quoteStart + 1)
-	if (recovery < 0) return undefined
-	return {
-		name,
-		attributes: final ? [] : scanAttributes(html.slice(attributesStart, recovery)),
-		final,
-		next: recovery + 1,
-	}
+	return undefined
 }
 
 /**
@@ -1173,8 +1182,8 @@ export function findRawClose(value: string, name: string, offset: number): numbe
  *
  * @remarks
  * The body ends at {@link findRawClose}'s match, which reads a `script` body through the WHATWG
- * script data states from `offset`. When no `>` follows that match, the close tag runs to the
- * end of input and the body still ends at the match.
+ * script data states from `offset`. The close tag ends where {@link scanTag} ends it. When that
+ * scan finds no end, the close tag runs to the end of input and the body still ends at the match.
  *
  * @param html - The normalized HTML source
  * @param offset - The first content offset after the start tag
@@ -1198,14 +1207,14 @@ export function scanRawText(
 ): HTMLRawText {
 	const candidate =
 		offset < html.length ? findRawClose(html, name, Math.max(0, Math.trunc(offset))) : undefined
-	const close = candidate === undefined ? -1 : html.indexOf('>', candidate + 2 + name.length)
+	const close = candidate === undefined ? undefined : scanTag(html, candidate)
 	const end = candidate ?? html.length
 	const value = html.slice(offset, end)
 	return {
 		node: { category: 'text', value: entities ? decodeEntities(value) : value },
 		span: { start: offset, end },
-		next: close < 0 ? html.length : close + 1,
-		closed: close >= 0,
+		next: close?.next ?? html.length,
+		closed: close !== undefined,
 	}
 }
 

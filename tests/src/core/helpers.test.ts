@@ -714,6 +714,19 @@ describe('scanning pieces', () => {
 		expect(scanTag('<div', 0)).toBeUndefined()
 	})
 
+	it.for([
+		['<p a" b="x<y>z">', 16],
+		["<p / b='x<y>z' c>", 17],
+		['</p b="x<y>z">', 14],
+		['<p a" b="x<y>z"/>', 17],
+		['<p b="x<y>z"c>', 10],
+		['<p b="xy>z"c>', 13],
+		['<p b="x<y>z"', 10],
+		['</p b="x>y', 9],
+	] as const)('`scanTag` reads a quoted value whole in %j when it closes', ([source, next]) => {
+		expect(scanTag(source, 0)?.next).toBe(next)
+	})
+
 	it('uses one ASCII-folding and HTML-whitespace grammar across recovery paths', () => {
 		expect(scanTag('<p Ω=one>', 0)?.attributes).toEqual([{ name: 'Ω', value: 'one' }])
 		expect(scanTag('<p Ω=one Ω=two>', 0)?.attributes).toEqual([{ name: 'Ω', value: 'one' }])
@@ -802,7 +815,27 @@ describe('scanning pieces', () => {
 	it('`scanRawText` returns the exact source body boundary', () => {
 		const recovered = scanRawText('a</script <fake>>tail', 0, 'script')
 		expect(recovered.span).toEqual({ start: 0, end: 1 })
+		expect(recovered.next).toBe(16)
 	})
+
+	it.for([
+		['style', 'a</style b="x>y">z', 17, true],
+		['title', 'a</title b="x>y">z', 17, true],
+		['textarea', 'a</textarea b="x>y">z', 20, true],
+		['script', 'a</script b="x>y">z', 18, true],
+		['style', 'a</style b="x>y<i>z', 14, true],
+		['style', 'a</style b="x>y" ', 17, false],
+	] as const)(
+		'`scanRawText` ends a %s close tag where `scanTag` ends it in %j',
+		([name, source, next, closed]) => {
+			expect(scanRawText(source, 0, name)).toEqual({
+				node: { category: 'text', value: 'a' },
+				span: { start: 0, end: 1 },
+				next,
+				closed,
+			})
+		},
+	)
 
 	it('`scanRawText` truncates the scan offset while preserving the source span', () => {
 		expect(scanRawText('</script>', 0.5, 'script')).toEqual({

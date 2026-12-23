@@ -45,6 +45,7 @@ import {
 	buildHTMLOverflowSources,
 	buildHTMLRoundtripCorpus,
 	buildHTMLSanitizerCorpus,
+	buildHTMLTagEndSources,
 	buildMixedHTMLInput,
 	buildNestedHTMLSource,
 	buildUncappedHTMLDocument,
@@ -678,6 +679,31 @@ describe('parseProvenance differential against the bec4eac walk', () => {
 		},
 	)
 
+	it(
+		'ends every tag where the oracle ends it on every short source and on seeded tag pieces',
+		{ timeout: 120_000 },
+		() => {
+			const enumerated = buildHTMLAlphabetSources('<>"\'=/ ap', 6)
+			// The shortest source a quoted `>` or `<` decides has 8 characters, so each lead opens a value first.
+			const tails = buildHTMLAlphabetSources('<>"\'=/ ap', 5)
+			const led = ['<p a" a="', '</p a="', '<style></style a="'].flatMap((lead) =>
+				tails.map((tail) => `${lead}${tail}`),
+			)
+			const seeded = buildHTMLTagEndSources(50_000, TEST_SEED).filter(
+				(source) => !isHTMLRecoveryTrigger(source),
+			)
+			const mismatches = [...led, ...enumerated, ...seeded].filter(
+				(source) =>
+					describeHTMLParse(parseProvenance(source)) !==
+					describeHTMLParse(parseProvenanceOracle(source)),
+			)
+			expect(enumerated).toHaveLength(597_870)
+			expect(led).toHaveLength(199_287)
+			expect(seeded).toHaveLength(48_729)
+			expect(mismatches.slice(0, 20)).toEqual([])
+		},
+	)
+
 	it('closes the element the oracle closes on generated implied-close sequences', () => {
 		const sources = buildHTMLImpliedSources(4_000, TEST_SEED).filter(
 			(source) => !isHTMLRecoveryTrigger(source),
@@ -718,13 +744,16 @@ describe('parseProvenance differential against the bec4eac walk', () => {
 		)
 	})
 
-	it('answers the quoted-`>` shape as the oracle does after the first failed tag scan', () => {
+	it('answers the quoted-`>` shape as the oracle does and drops a tag with no bare `>`', () => {
 		for (const unit of ["<a '>'", '<a ">"', "<b '>'x<i>", "<p '>'<br>", '<a b=">"']) {
 			const source = unit.repeat(200)
 			expect(describeHTMLParse(parseProvenance(source))).toBe(
 				describeHTMLParse(parseProvenanceOracle(source)),
 			)
 		}
+		expect(parseDocument(`kept${'<a b=">"'.repeat(200)}`).children).toEqual([
+			{ category: 'text', value: 'kept' },
+		])
 	})
 })
 

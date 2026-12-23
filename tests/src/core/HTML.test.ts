@@ -1578,6 +1578,81 @@ describe('content past the deepest parsed level', () => {
 		).toEqual([text, text, text])
 	})
 
+	it.for([
+		{
+			source: '<p a" title="a<b>c" hidden>SECRET</p>',
+			parsed: '<p title="a<b>c" hidden>SECRET</p>',
+			text: '',
+			deep: '',
+		},
+		{
+			source: '<p class=x class=y title="a<b>c" hidden>SECRET</p>',
+			parsed: '<p class="x" title="a<b>c" hidden>SECRET</p>',
+			text: '',
+			deep: '',
+		},
+		{
+			source: '<p / title="a<b>c" hidden>SECRET</p>',
+			parsed: '<p title="a<b>c" hidden>SECRET</p>',
+			text: '',
+			deep: '',
+		},
+		{
+			source: '<p =x="a<b>c" hidden>SECRET</p>',
+			parsed: '<p hidden>SECRET</p>',
+			text: '',
+			deep: '',
+		},
+		{
+			source: '<p>a</p b="x<y>SECRET">tail',
+			parsed: '<p>a</p>tail',
+			text: 'a\ntail',
+			deep: 'a tail',
+		},
+		{ source: '<a b=">" <p ="x hidden>SECRET"', parsed: '', text: '', deep: '' },
+		{ source: '<p hidden b="x>SECRET" ', parsed: '', text: '', deep: '' },
+		{
+			source: 'before<p hidden b="x>SECRET" ',
+			parsed: 'before',
+			text: 'before',
+			deep: 'before',
+		},
+		{
+			source: '<style></style a="x>SECRET">tail',
+			parsed: '<style></style>tail',
+			text: 'tail',
+			deep: 'tail',
+		},
+		{
+			source: '<title></title a="x><img src=y>SECRET">tail',
+			parsed: '<title></title>tail',
+			text: 'tail',
+			deep: 'tail',
+		},
+		{
+			source: '<textarea></textarea a="x>SECRET">tail',
+			parsed: '<textarea></textarea>tail',
+			text: 'tail',
+			deep: 'tail',
+		},
+	])('ends a tag at its first unquoted `>` in $source', ({ source, parsed, text, deep }) => {
+		const page = new HTML(source)
+		const nested = new HTML(`${'<div>'.repeat(MAX_DEPTH)}${source}`)
+		expect({
+			parsed: renderHTML(page.document),
+			sanitized: renderHTML(page.sanitize().document),
+			distilled: renderText(page.distill().document),
+			nested: [nested, nested.sanitize(), nested.distill()].map(({ document }) =>
+				renderText(document),
+			),
+		}).toEqual({
+			parsed,
+			sanitized: renderHTML(new HTML(parsed).sanitize().document),
+			distilled: text,
+			nested: [deep, deep, deep],
+		})
+	})
+
 	it('refuses the address of an `href` after a solidus', () => {
 		const page = new HTML('<a / href="javascript:x">y</a>')
 		expect(renderHTML(page.document)).toBe('<a href="javascript:x">y</a>')
