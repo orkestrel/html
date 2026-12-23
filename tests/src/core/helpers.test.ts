@@ -12,11 +12,13 @@ import {
 	HTML_MAX_ROWSPAN,
 	HTML_STANDARD_ELEMENTS,
 	MAX_DEPTH,
+	METADATA_ELEMENTS,
 	NAMED_ENTITIES,
 	RAW_ELEMENTS,
 	REGION_ELEMENTS,
 	SAFE_ATTRIBUTES,
 	SAFE_URL_SCHEMES,
+	UNSAFE_ELEMENTS,
 	collapseSpace,
 	collapseText,
 	createHTML,
@@ -38,6 +40,7 @@ import {
 	matchesHTML,
 	matchesLiteralElement,
 	matchesRawElement,
+	matchesRefusedElement,
 	matchesSafeURL,
 	matchesVoidElement,
 	mergeText,
@@ -50,6 +53,7 @@ import {
 	reduceNodes,
 	renderHTML,
 	renderHTMLPart,
+	renderOverflow,
 	renderText,
 	resolveAttributes,
 	resolveDerivations,
@@ -79,6 +83,7 @@ import {
 	buildHTMLEntityURLCorpus,
 	buildHTMLRoundtripCorpus,
 	buildHTMLSpineCorpus,
+	buildNestedHTMLDocument,
 	buildNestedHTMLSource,
 	buildRecordingHTMLHandlers,
 	buildRecordingHTMLPrune,
@@ -89,11 +94,13 @@ import {
 	buildSparseHTMLDocument,
 	buildURLSafetyCorpus,
 	buildURLTokenCorpus,
+	buildWordedHTMLDocument,
 	cleanHTMLNode,
 	collapseBaselineText,
 	countHTMLChildren,
 	countHTMLLeaf,
 	extractBaselineRegion,
+	extractHTMLText,
 	foldBaselineNode,
 	hasAdjacentHTMLText,
 	buildHTMLAlphabetSources,
@@ -1513,39 +1520,34 @@ describe('pruneDocument', () => {
 		expect(derivations.size).toBe(8)
 	})
 
-	it('derives one more node for the element at level MAX_DEPTH that holds a child, as `sanitize` counts it', () => {
+	it('derives one node for the element at level MAX_DEPTH that holds text alone, as `sanitize` counts it', () => {
 		const document = parseDocument('<div>'.repeat(MAX_DEPTH - 1) + '<p>x</p>')
 		const [, derivations] = pruneDocument(document, cleanHTMLNode)
-		// The document and the 63 `div` elements derive two each, the `p` at level MAX_DEPTH two, because it is handed no children.
-		expect(derivations.size).toBe(2 * (MAX_DEPTH + 1))
+		// The document and the 63 `div` elements derive two each, and the `p` at level MAX_DEPTH one.
+		expect(derivations.size).toBe(2 * MAX_DEPTH + 1)
 	})
 
-	it('derives the element at level MAX_DEPTH once more when it holds an element child, as `sanitize` counts it', () => {
+	it('derives the text that replaces an element past level MAX_DEPTH, as `sanitize` counts it', () => {
 		// The parser opens no element past level MAX_DEPTH, so the element child is built by hand.
-		const deepest: HTMLNode = {
+		const deepest: ElementNode = {
 			category: 'element',
 			name: 'p',
 			attributes: [],
-			children: [{ category: 'element', name: 'b', attributes: [], children: [] }],
-		}
-		const document: HTMLDocument = {
-			category: 'document',
 			children: [
-				Array.from({ length: MAX_DEPTH - 1 }).reduce<HTMLNode>(
-					(child) => ({ category: 'element', name: 'div', attributes: [], children: [child] }),
-					deepest,
-				),
+				{
+					category: 'element',
+					name: 'b',
+					attributes: [],
+					children: [{ category: 'text', value: 'x' }],
+				},
 			],
 		}
-		const [, derivations] = pruneDocument(document, cleanHTMLNode)
-		// The document and the 63 `div` elements derive two each, and the `p` at level MAX_DEPTH two, whatever child it holds.
-		expect(derivations.size).toBe(2 * (MAX_DEPTH + 1))
-	})
-
-	it('derives the element at level MAX_DEPTH once more when it holds a comment child, as `sanitize` counts it', () => {
-		const document = parseDocument('<div>'.repeat(MAX_DEPTH - 1) + '<p><!--c--></p>')
-		const [, derivations] = pruneDocument(document, cleanHTMLNode)
-		expect(derivations.size).toBe(2 * (MAX_DEPTH + 1))
+		const document = buildNestedHTMLDocument(MAX_DEPTH - 1, [deepest])
+		const [pruned, derivations] = pruneDocument(document, cleanHTMLNode)
+		// The document, the 63 `div` elements, and the `p` derive two each, and the text one.
+		expect(derivations.size).toBe(2 * (MAX_DEPTH + 1) + 1)
+		const text = walkNodes(pruned).find((node) => node.category === 'text')
+		expect(derivations.get(text ?? pruned)).toBe(deepest.children[0])
 	})
 
 	it('keeps the reference of a subtree nothing changed', () => {
@@ -1571,30 +1573,20 @@ describe('pruneDocument', () => {
 			return [node]
 		})
 		expect(seen.calls.map(([node]) => node.category)).toEqual([
+			'text',
 			...Array.from({ length: MAX_DEPTH }, () => 'element'),
 			'document',
 		])
-		expect(pruned.category).toBe('document')
-	})
-
-	it('hands the element at level MAX_DEPTH no children, so a policy cannot keep what it cannot see', () => {
-		const document = buildDeepHTMLDocument(MAX_DEPTH + 5)
-		const widths: number[] = []
-		pruneDocument(document, (node) => {
-			widths.push(node.category === 'element' ? node.children.length : -1)
-			return [node]
-		})
-		expect(widths).toEqual([0, ...Array.from({ length: MAX_DEPTH - 1 }, () => 1), -1])
+		expect(isHTMLDocument(pruned)).toBe(true)
 	})
 
 	// Level reading on bec4eac's parser: 64 open `div` tags build elements at levels 1 to 64,
 	// counting a document's child as level 1, and the tail lands as one text child of level 64.
-	it('drops the overflow text the parser appends to its deepest element', () => {
+	it('keeps the overflow text the parser appends to its deepest element, by reference', () => {
 		const document = parseDocument(buildNestedHTMLSource(MAX_DEPTH, 'visible<b>bold</b>'))
 		const [pruned] = pruneDocument(document, (node) => [node])
-		expect(renderText(document)).toBe('visiblebold')
-		expect(renderText(pruned)).toBe('')
-		expect(renderHTML(pruned)).toBe(`${'<div>'.repeat(MAX_DEPTH)}${'</div>'.repeat(MAX_DEPTH)}`)
+		expect(renderText(pruned)).toBe('visiblebold')
+		expect(pruned).toBe(document)
 		const shallow = parseDocument(buildNestedHTMLSource(MAX_DEPTH - 1, 'kept'))
 		expect(pruneDocument(shallow, (node) => [node])[0]).toBe(shallow)
 	})
@@ -2136,8 +2128,8 @@ describe('AST walkers', () => {
 	it('stops every iterative engine at the depth cap on a hand-built deep AST', () => {
 		const document: HTMLDocument = buildDeepHTMLDocument(MAX_DEPTH + 1_000)
 		const levels = MAX_DEPTH + 1
-		expect(renderHTML(document)).toBe(`${'<div>'.repeat(levels)}${'</div>'.repeat(levels)}`)
-		expect(renderText(document)).toBe('')
+		expect(renderHTML(document)).toBe(buildNestedHTMLSource(MAX_DEPTH, ' leaf '))
+		expect(renderText(document)).toBe('leaf')
 		expect(
 			walkNodes(document)
 				.map((node) => node.category)
@@ -2153,6 +2145,21 @@ describe('AST walkers', () => {
 			}),
 		).toBe(levels)
 		expect(rewriteDocument(document, (node) => node)[0]).toBe(document)
+	})
+
+	it('`rewriteDocument` hands a leaf past the cap to its handler and returns a container there as it is', () => {
+		const document = buildNestedHTMLDocument(MAX_DEPTH, [
+			{ category: 'text', value: 'leaf' },
+			{ category: 'element', name: 'b', attributes: [], children: [] },
+			{ category: 'document', children: [{ category: 'text', value: 'inner' }] },
+		])
+		const rewrites: HTMLNode[] = []
+		rewriteDocument(document, buildRecordingHTMLRewrite(rewrites))
+		expect(rewrites.map((node) => node.category)).toEqual([
+			'text',
+			...Array.from({ length: MAX_DEPTH }, () => 'element'),
+			'document',
+		])
 	})
 
 	it('renders, walks, folds, rewrites, and prunes a branching cycle with each container expanded once', () => {
@@ -2186,10 +2193,10 @@ describe('AST walkers', () => {
 		expect(folds.filter(([, children]) => children.length === 2).length).toBe(MAX_DEPTH)
 		const rewrites: HTMLNode[] = []
 		rewriteDocument(document, buildRecordingHTMLRewrite(rewrites))
-		expect(rewrites.length).toBe(2 * MAX_DEPTH)
+		expect(rewrites.length).toBe(2 * MAX_DEPTH + 2)
 		const prunes: HTMLNode[] = []
 		pruneDocument(document, buildRecordingHTMLPrune(prunes))
-		expect(prunes.length).toBe(2 * MAX_DEPTH)
+		expect(prunes.length).toBe(2 * MAX_DEPTH + 2)
 		expect(renderHTML(document)).toBe(
 			Array.from({ length: MAX_DEPTH - 1 }).reduce<string>(
 				(inner) => `<span>${inner}<span></span></span>`,
@@ -2210,8 +2217,7 @@ describe('AST walkers', () => {
 	})
 
 	it('answers foldNode, rewriteDocument, pruneDocument, and renderHTML as the bec4eac forms do, handler calls included', () => {
-		for (const document of buildHTMLSpineCorpus(true)) {
-			expect(renderHTML(document)).toBe(renderBaselineHTML(document))
+		for (const document of [...buildHTMLSpineCorpus(true), buildDeepHTMLDocument(MAX_DEPTH + 40)]) {
 			const folds: Array<readonly [HTMLNode, readonly string[]]> = []
 			const baselineFolds: Array<readonly [HTMLNode, readonly string[]]> = []
 			expect(foldNode(document, buildRecordingHTMLHandlers(folds))).toBe(
@@ -2227,6 +2233,9 @@ describe('AST walkers', () => {
 			expect(rewriteDocument(document, (node) => node)[0] === document).toBe(
 				rewriteBaselineDocument(document, (node) => node)[0] === document,
 			)
+		}
+		for (const document of buildHTMLSpineCorpus(true)) {
+			expect(renderHTML(document)).toBe(renderBaselineHTML(document))
 		}
 		for (const document of buildHTMLSpineCorpus(false)) {
 			const prunes: HTMLNode[] = []
@@ -2633,6 +2642,151 @@ const THROWING_ELEMENT: ElementNode = {
 		throw new Error('throwing getter')
 	},
 }
+
+describe('matchesRefusedElement', () => {
+	it('accepts every unsafe, metadata, and hidden element and no other', () => {
+		const names = [...new Set([...UNSAFE_ELEMENTS, ...METADATA_ELEMENTS, ...HIDDEN_ELEMENTS])]
+		const refused = HTML_STANDARD_ELEMENTS.concat(names, 'my-widget').filter((name) =>
+			matchesRefusedElement({ category: 'element', name, attributes: [], children: [] }),
+		)
+		expect(new Set(refused)).toEqual(new Set(names))
+		const readings = parseDocument(
+			'<SVG></SVG><p hidden></p><p aria-hidden=true></p><p style="display:none"></p><p class=x></p>',
+		).children.map((node) => node.category === 'element' && matchesRefusedElement(node))
+		expect(readings).toEqual([true, true, true, true, false])
+		expect(
+			matchesRefusedElement({ category: 'element', name: 'SCRIPT', attributes: [], children: [] }),
+		).toBe(true)
+	})
+})
+
+describe('renderOverflow', () => {
+	it.for([
+		['a<b>b</b>c', 'abc'],
+		['a<p>b</p>c', 'a b c'],
+		['<div><p>a</p><p>b</p></div>', ' a b '],
+		['a <p>b</p>', 'a  b '],
+		['a<br>b<hr>c<img alt=x>d', 'a b cd'],
+		['a<br hidden>b', 'ab'],
+		['<!DOCTYPE html>a<!--c-->b', 'ab'],
+		['a<form>x</form><title>y</title><p hidden>z</p>b', 'ab'],
+		['<p></p>', ' '],
+		['<b><img src=x></b><!--c-->', ''],
+		['  a \n b  ', '  a \n b  '],
+	])('reads %j as %j', ([source = '', text]) => {
+		expect(renderOverflow(parseDocument(source), new Set())[0]).toBe(text)
+	})
+
+	it('returns the containers it expanded, skips the ones it was given, and leaves the given set as it was', () => {
+		const document = parseDocument('<p>a<b>b</b><i>c</i></p>')
+		const paragraph = document.children[0]
+		if (paragraph?.category !== 'element') throw new Error('expected p')
+		const [, bold, italic] = paragraph.children
+		if (bold === undefined || italic === undefined) throw new Error('expected b and i')
+		const given = new Set<HTMLNode>([bold])
+		const [text, reached] = renderOverflow(document, given)
+		expect(text).toBe(' ac ')
+		expect(reached).toEqual(new Set([document, paragraph, italic]))
+		expect(given).toEqual(new Set([bold]))
+		expect(renderOverflow(bold, given)).toEqual(['', new Set()])
+		expect(renderOverflow({ category: 'text', value: 'x' }, given)).toEqual(['x', new Set()])
+	})
+
+	it('ends on a cycle, reads a shared leaf at each position, and skips a hole', () => {
+		const element = buildBranchingHTMLElement('p')
+		expect(renderOverflow(element, new Set())[0]).toBe(' ')
+		expect(renderOverflow(buildSharedHTMLDocument(), new Set())[0]).toBe(' DONE DONE mark')
+		expect(renderOverflow(buildSparseHTMLDocument(), new Set())[0]).toBe('ac')
+		expect(renderOverflow(buildWordedHTMLDocument(100_000), new Set())[0]).toMatch(/ w100000 $/)
+	})
+})
+
+describe('one pass past the depth cap', () => {
+	const ring = Array.from({ length: MAX_DEPTH }, (_, index) => `w${index + 1}`)
+	const word: HTMLNode = { category: 'text', value: 'w1' }
+	const repeated: ElementNode = {
+		category: 'element',
+		name: 'b',
+		attributes: [],
+		children: [word],
+	}
+	const [chain = repeated] = buildNestedHTMLDocument(MAX_DEPTH, [
+		{ category: 'element', name: 'i', attributes: [], children: [repeated] },
+	]).children
+
+	it.for([
+		{
+			label: 'a ring of 64 levels',
+			document: buildWordedHTMLDocument(MAX_DEPTH, true),
+			words: ring,
+		},
+		{
+			label: 'a container past the cap and then above it',
+			document: { category: 'document', children: [chain, repeated] } satisfies HTMLDocument,
+			words: ['w1'],
+		},
+		{
+			label: 'a container above the cap and then past it',
+			document: { category: 'document', children: [repeated, chain] } satisfies HTMLDocument,
+			words: ['w1'],
+		},
+		{
+			label: 'a container at two positions past the cap',
+			document: buildNestedHTMLDocument(MAX_DEPTH, [repeated, repeated]),
+			words: ['w1'],
+		},
+	])('writes each word of $label one time', ({ document, words }) => {
+		const readings = {
+			renderHTML: renderHTML(document),
+			renderText: renderText(document),
+			pruneDocument: renderHTML(pruneDocument(document, (node) => [node])[0]),
+			sanitize: renderHTML(createHTML(document).sanitize().document),
+			distill: renderText(createHTML(document).distill().document),
+		}
+		expect(Object.entries(readings).map(([reader, text]) => [reader, text.match(/w\d+/g)])).toEqual(
+			Object.keys(readings).map((reader) => [reader, words]),
+		)
+	})
+
+	it.for(['', '<img src=x>', '<!--c-->'])(
+		'keeps two words apart around an empty block holding %j past the cap',
+		(content) => {
+			const tail = `one<p>${content}</p>two`
+			const document = buildNestedHTMLDocument(MAX_DEPTH, parseDocument(tail).children)
+			expect(renderHTML(document)).toBe(buildNestedHTMLSource(MAX_DEPTH, 'one two'))
+			expect(renderText(document)).toBe('one two')
+			expect(renderText(pruneDocument(document, (node) => [node])[0])).toBe('one two')
+			expect(renderText(parseDocument(buildNestedHTMLSource(MAX_DEPTH, tail)))).toBe('one two')
+		},
+	)
+
+	it('drops a handler-refused text that replaces an element past the cap', () => {
+		const document = buildNestedHTMLDocument(MAX_DEPTH, parseDocument('<b>a</b>').children)
+		const seen: HTMLNode[] = []
+		const [pruned] = pruneDocument(document, (node) => {
+			seen.push(node)
+			return node.category === 'text' ? [] : [node]
+		})
+		expect(seen[0]).toEqual({ category: 'text', value: 'a' })
+		expect(renderHTML(pruned)).toBe(buildNestedHTMLSource(MAX_DEPTH, ''))
+	})
+
+	it('prunes a chain with text at each level in time linear in its levels', () => {
+		const [small = 0, large = 0] = [20_000, 80_000].map((levels) => {
+			const document = buildWordedHTMLDocument(levels)
+			const times = Array.from({ length: 7 }, () => {
+				const start = performance.now()
+				const [pruned] = pruneDocument(document, (node) => [node])
+				const elapsed = performance.now() - start
+				expect(extractHTMLText(pruned).endsWith(` w${levels} `)).toBe(true)
+				return elapsed
+			})
+			return Math.min(...times)
+		})
+		// Linear work reads near 4 and quadratic work near 16.
+		expect(large / small).toBeLessThan(10)
+	}, 60_000)
+})
 
 describe('matchesHiddenElement and extractHTMLTableGrid', () => {
 	it('identifies hidden containers, inline CSS hidden rules, negative controls, and throwing getters', () => {

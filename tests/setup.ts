@@ -27,6 +27,7 @@ import { attempt, isFiniteNumber, isInteger, seededRandom } from '@orkestrel/con
 import {
 	BLOCK_ELEMENTS,
 	BOILERPLATE_ELEMENTS,
+	collapseSpace,
 	collapseText,
 	CONTENT_ELEMENTS,
 	decodeEntities,
@@ -43,6 +44,7 @@ import {
 	matchesEmptyElement,
 	MAX_DEPTH,
 	mergeText,
+	METADATA_ELEMENTS,
 	NAMED_ENTITIES,
 	parseDocument,
 	parseProvenance,
@@ -53,6 +55,7 @@ import {
 	REGION_ELEMENTS,
 	renderHTML,
 	renderHTMLPart,
+	renderText,
 	resolveAttributes,
 	resolveDerivations,
 	rewriteDocument,
@@ -933,6 +936,51 @@ export function buildDeepHTMLDocument(depth: number): HTMLDocument {
 }
 
 /**
+ * Builds a hand-authored chain of nested elements around the given nodes.
+ *
+ * @param depth - The number of nested elements
+ * @param tail - The children of the innermost element
+ * @param name - The name of each chain element
+ * @returns The document holding the chain
+ */
+export function buildNestedHTMLDocument(
+	depth: number,
+	tail: readonly HTMLNode[],
+	name = 'div',
+): HTMLDocument {
+	return Array.from({ length: depth }).reduce<HTMLDocument>(
+		(inner) => ({
+			category: 'document',
+			children: [{ category: 'element', name, attributes: [], children: inner.children }],
+		}),
+		{ category: 'document', children: tail },
+	)
+}
+
+/**
+ * Builds a chain of nested `div` elements whose level `n` holds the text `wn`.
+ *
+ * @param depth - The number of nested `div` elements
+ * @param cyclic - If `true`, the innermost element also holds the outermost one
+ * @returns The document holding the chain
+ */
+export function buildWordedHTMLDocument(depth: number, cyclic = false): HTMLDocument {
+	const children: HTMLNode[] = [{ category: 'text', value: `w${depth}` }]
+	const innermost: ElementNode = { category: 'element', name: 'div', attributes: [], children }
+	const outermost = Array.from({ length: depth - 1 }).reduce<ElementNode>(
+		(child, _, index) => ({
+			category: 'element',
+			name: 'div',
+			attributes: [],
+			children: [{ category: 'text', value: `w${depth - 1 - index}` }, child],
+		}),
+		innermost,
+	)
+	if (cyclic) children.push(outermost)
+	return { category: 'document', children: [outermost] }
+}
+
+/**
  * Builds an element whose two child references both point back to the element.
  *
  * @param name - The element name
@@ -1155,12 +1203,10 @@ export function buildSharedHTMLDocument(): HTMLDocument {
 
 /**
  * Builds the documents the spine oracles compare over: the roundtrip and sanitizer corpora,
- * the branching, self-holding, shared-`pre`, shared, reversed-iterator, and sparse builders,
- * and a document deeper than the cap when `deep` is set.
+ * and the branching, self-holding, shared-`pre`, shared, reversed-iterator, and sparse builders.
  *
- * @param deep - If `true`, the list keeps the documents that reach nesting level `MAX_DEPTH` and
- * ends with one deeper than the cap; if `false`, it holds only documents whose elements all sit
- * above level `MAX_DEPTH`
+ * @param deep - If `true`, the list keeps the documents that reach nesting level `MAX_DEPTH`; if
+ * `false`, it holds only documents whose elements all sit above level `MAX_DEPTH`
  * @returns The documents, each in a fresh object graph
  */
 export function buildHTMLSpineCorpus(deep: boolean): readonly HTMLDocument[] {
@@ -1176,7 +1222,6 @@ export function buildHTMLSpineCorpus(deep: boolean): readonly HTMLDocument[] {
 		buildSharedHTMLDocument(),
 		buildReversedHTMLDocument(),
 		buildSparseHTMLDocument(),
-		...(deep ? [buildDeepHTMLDocument(MAX_DEPTH + 40)] : []),
 	]
 	return documents.filter(
 		(document) =>
@@ -1619,7 +1664,7 @@ export function foldBaselineNode<T>(node: HTMLNode, handlers: HTMLHandlerMap<T>)
 
 /**
  * Rewrites a document in the bec4eac form of `rewriteDocument`, the oracle its spine rewrite
- * equals.
+ * equals, with a leaf past the cap handed to the handler.
  *
  * @param document - The document to rewrite
  * @param rewrite - The bottom-up rewrite handler
@@ -1650,7 +1695,7 @@ export function rewriteBaselineDocument(
 					continue
 				}
 				visited.add(current)
-				if (current.category !== 'document' && frame.depth >= MAX_DEPTH) {
+				if (current.category === 'element' && frame.depth >= MAX_DEPTH) {
 					values.push(current)
 					continue
 				}
@@ -3362,6 +3407,163 @@ export function buildHTMLImpliedSources(count: number, seed: number): readonly s
 		}).join('')
 		return index % 2 === 0 ? tags : `${'<div>'.repeat(MAX_DEPTH - 3)}${tags}`
 	})
+}
+
+/**
+ * Builds the tree a source states with no depth cap: the longest run of one repeated start tag
+ * is parsed shortened, and the elements it lost are added around the run's first element.
+ *
+ * @param source - The parse input, whose tags after the run close fewer than 9 of its elements
+ * @returns The hand-built document at the source's full depth
+ */
+export function buildUncappedHTMLDocument(source: string): HTMLDocument {
+	const run = /(<([a-z]+)>)\1{9,}/.exec(source)
+	if (run === null) return parseDocument(source)
+	const [text, tag = '', name = ''] = run
+	const document = parseDocument(source.replace(text, tag.repeat(9)))
+	const first = walkNodes(document).find(
+		(node) => node.category === 'element' && node.name === name,
+	)
+	if (first === undefined) return document
+	const [wrapper = first] = buildNestedHTMLDocument(
+		text.length / tag.length - 9,
+		[first],
+		name,
+	).children
+	return rewriteDocument(document, (node) => (node === first ? wrapper : node))[0]
+}
+
+/**
+ * Reports whether a tree holds, past level `MAX_DEPTH`, an element whose words the bec4eac walk
+ * reads otherwise: a `BLOCK_ELEMENTS` member, a `br`, or an unsafe or metadata element.
+ *
+ * @param document - The uncapped tree
+ * @returns True if the parse differential states the source's words by its uncapped tree
+ */
+export function hasRestatedHTMLOverflow(document: HTMLDocument): boolean {
+	const pending: Array<{ readonly node: HTMLNode; readonly level: number }> = [
+		{ node: document, level: 0 },
+	]
+	while (pending.length > 0) {
+		const entry = pending.pop()
+		if (entry === undefined) continue
+		const { node, level } = entry
+		if (node.category !== 'document' && node.category !== 'element') continue
+		if (
+			level > MAX_DEPTH &&
+			node.category === 'element' &&
+			(node.name === 'br' ||
+				BLOCK_ELEMENTS.includes(node.name) ||
+				UNSAFE_ELEMENTS.includes(node.name) ||
+				METADATA_ELEMENTS.includes(node.name))
+		) {
+			return true
+		}
+		for (const child of node.children) pending.push({ node: child, level: level + 1 })
+	}
+	return false
+}
+
+/**
+ * Builds seeded tag sequences beneath 63 `div` elements, a numbered word after each tag, over
+ * ordinary, block, void, raw, literal, unsafe, and hidden elements and comments.
+ *
+ * @param count - The number of sequences
+ * @param seed - The generator seed
+ * @returns The generated sources
+ */
+export function buildHTMLOverflowSources(count: number, seed: number): readonly string[] {
+	const units = [
+		...['b', 'i', 'p', 'section', 'li', 'svg', 'button', 'template'].flatMap((name) => [
+			`<${name}>`,
+			`</${name}>`,
+		]),
+		...['script', 'style', 'title', 'textarea'].map((name) => `<${name}>w0</${name}>`),
+		'<p hidden>',
+		'<b aria-hidden="true">',
+		'<i style="display:none">',
+		'<br>',
+		'<!--w0-->',
+	]
+	const random = seededRandom(seed)
+	return Array.from({ length: count }, () => {
+		const tags = Array.from({ length: 2 + Math.floor(random() * 10) }, (_, index) => {
+			const unit = units[Math.floor(random() * units.length)] ?? ''
+			return `${unit}w${index + 1}`
+		})
+		return `${'<div>'.repeat(MAX_DEPTH - 1)}${tags.join('')}`
+	})
+}
+
+/**
+ * Collects the words of an uncapped tree that the depth rule keeps: each word outside an
+ * unsafe, metadata, or hidden element past level `MAX_DEPTH`.
+ *
+ * @param document - The uncapped tree
+ * @returns The kept words in document order
+ */
+export function collectKeptHTMLWords(document: HTMLDocument): readonly string[] {
+	const pending: Array<{ readonly node: HTMLNode; readonly level: number }> = [
+		{ node: document, level: 0 },
+	]
+	const words: string[] = []
+	while (pending.length > 0) {
+		const entry = pending.pop()
+		if (entry === undefined) continue
+		const { node, level } = entry
+		if (node.category === 'text') words.push(...(node.value.match(/w\d+/g) ?? []))
+		if (node.category !== 'document' && node.category !== 'element') continue
+		if (
+			level > MAX_DEPTH &&
+			node.category === 'element' &&
+			(UNSAFE_ELEMENTS.includes(node.name) ||
+				METADATA_ELEMENTS.includes(node.name) ||
+				node.attributes.some((attribute) =>
+					['hidden', 'aria-hidden', 'style'].includes(attribute.name),
+				))
+		) {
+			continue
+		}
+		for (const child of [...node.children].reverse())
+			pending.push({ node: child, level: level + 1 })
+	}
+	return words
+}
+
+/**
+ * Projects a parse result onto its element names, nesting, and spans, with every other node
+ * left out.
+ *
+ * @param result - The parse result
+ * @returns The comparable JSON string
+ */
+export function describeHTMLElements(result: HTMLParseResult): string {
+	const [document, spans] = result
+	const outline = foldBaselineNode<string>(document, {
+		document: (_node, children) => children.join(''),
+		element: (node, children) => `${node.name}(${children.join('')})`,
+		text: () => '',
+		comment: () => '',
+		doctype: () => '',
+	})
+	const elements = walkNodes(document).filter((node) => node.category === 'element')
+	return JSON.stringify([outline, elements.map((node) => spans.get(node) ?? null).toArray()])
+}
+
+/**
+ * Reports whether a parse answers a restated source: the elements and element spans of the
+ * bec4eac walk, and the words of the source's uncapped tree in their order.
+ *
+ * @param source - A source {@link hasRestatedHTMLOverflow} accepts
+ * @returns True if both readings hold
+ */
+export function matchesUncappedHTMLParse(source: string): boolean {
+	const result = parseProvenance(source)
+	return (
+		describeHTMLElements(result) === describeHTMLElements(parseProvenanceOracle(source)) &&
+		collapseSpace(renderText(result[0])) ===
+			collapseSpace(renderText(buildUncappedHTMLDocument(source)))
+	)
 }
 
 /**

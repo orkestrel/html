@@ -815,9 +815,8 @@ export const TABLE_CELL_ELEMENTS: readonly string[] = Object.freeze(['td', 'th']
 export const SAFE_URL_SCHEMES: readonly string[] = Object.freeze(['http', 'https', 'mailto', 'tel'])
 
 /**
- * Lists the attributes whose value is a URL - the values `sanitize` decodes, strips of ASCII
- * whitespace and control characters, and scheme-checks before keeping, and the values
- * `distill` resolves against `HTMLDistillOptions.base`.
+ * Lists the attributes whose value is a URL - the values `sanitize` keeps only when
+ * `sanitizeURL` does, and the values `distill` resolves against `HTMLDistillOptions.base`.
  *
  * @remarks
  * `action` and `formaction` are listed even though their elements are removed whole, because
@@ -3170,23 +3169,22 @@ export const NAMED_ENTITIES: Readonly<Record<string, string>> = Object.freeze({
 })
 
 /**
- * Names the recursion depth the parser, the guards, the traversals, the renderers, and the
- * sanitize and distill engines honor before they stop descending, `64`.
+ * Names the deepest nesting level that keeps an element in the parser, the guards, the
+ * renderers, and the sanitize and distill engines, `64`.
  *
  * @remarks
- * The bound is what keeps pathological input - thousands of nested `div` elements, a
- * fuzzer's tag soup - from exhausting the call stack. Past this depth the parser appends
- * content to the deepest allowed element instead of nesting further, so parsing stays total
- * and no text is lost. The sanitize and distill engines hand that deepest element no
- * children, so text the parser flattened there does not survive them.
+ * A document's child is level 1. An element past this level is read as the text beneath it. One
+ * that `UNSAFE_ELEMENTS` or `METADATA_ELEMENTS` names, or that `matchesHiddenElement` accepts,
+ * goes whole, and no allowlist changes that. Down to level 64 a parse loses no text; past it,
+ * it keeps the words of every element outside those three kinds.
  *
  * @example
  * ```ts
  * import { MAX_DEPTH, createHTML, renderText } from '@orkestrel/html'
  *
- * const deep = createHTML(`${'<div>'.repeat(MAX_DEPTH)}deepest`)
- * renderText(deep.document) // 'deepest'
- * renderText(deep.sanitize().document) // ''
+ * const deep = createHTML(`${'<div>'.repeat(MAX_DEPTH)}one<p>two</p><p hidden>three</p>`)
+ * renderText(deep.document) // 'one two'
+ * renderText(deep.sanitize().document) // 'one two'
  * ```
  */
 export const MAX_DEPTH = 64

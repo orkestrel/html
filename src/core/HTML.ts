@@ -270,8 +270,8 @@ export class HTML implements HTMLInterface {
 	 * throws, because the pass fails closed, and when the walk reaches more documents and
 	 * elements, or the pass derives more nodes, than the host holds in one collection. The
 	 * pass derives one node for each element, comment, and doctype it keeps, one for the
-	 * document, and one more for each document or element that holds a child other than text,
-	 * or that sits at nesting level `MAX_DEPTH` and holds any child
+	 * document, one for each text it reads in place of an element past `MAX_DEPTH`, and one more
+	 * for each document or element that holds a child other than text
 	 *
 	 * @example
 	 * ```ts

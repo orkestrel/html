@@ -43,6 +43,7 @@ import {
 	buildHTMLSanitizerCorpus,
 	buildHostileHTMLAllowlists,
 	buildShadowedHTMLAllowlist,
+	buildNestedHTMLDocument,
 	buildNestedHTMLSource,
 	distillBaselineHTML,
 	hasAdjacentHTMLText,
@@ -305,7 +306,7 @@ describe('HTML - lazy provenance', () => {
 				return []
 			}),
 		)
-		// A wide allowlist unwraps no block, so only the default pass pads the article, page, and marquee inputs.
+		// A wide allowlist unwraps no block, so only the default pass pads the article, nesting, page, and marquee inputs.
 		expect(changed).toEqual([
 			'urls/control splitting a scheme reference',
 			'urls/control splitting a scheme reference (wide)',
@@ -321,6 +322,7 @@ describe('HTML - lazy provenance', () => {
 			'elements/title outside the allowlist (wide)',
 			'recovery/unwrapped marquee exposing a block in a paragraph',
 			'article',
+			'nesting',
 			'page',
 		])
 	})
@@ -1497,44 +1499,170 @@ describe('HTML - distill', () => {
 	})
 })
 
-// D4. The parser builds elements up to level MAX_DEPTH, counting a document's child as level 1,
-// and appends every later construct to that element as text; read on bec4eac, the audit's tail
-// lands as one text child of the level-64 `div`, `visible` included.
+// The parser builds elements down to level MAX_DEPTH, counting a document's child as level 1.
+// A `built` row holds the same tail as elements no parse can produce.
 describe('content past the deepest parsed level', () => {
-	const tail =
+	const audit =
 		'visible<div hidden>HIDDEN-TEXT</div><script>SCRIPT-SOURCE()</script>' +
 		'<noscript>NOSCRIPT-TEXT</noscript><nav>NAV-TEXT</nav>'
-	const hidden = ['visible', 'HIDDEN-TEXT', 'SCRIPT-SOURCE()', 'NOSCRIPT-TEXT', 'NAV-TEXT']
 
-	it('keeps none of the overflow text through sanitize or distill', () => {
+	it.for(
+		[
+			['script', '<script>SECRET()</script>'],
+			['style', '<style>SECRET{}</style>'],
+			['button', '<button>SECRET<b>SECRET</b></button>'],
+			['template', '<template><p>SECRET</p></template>'],
+			['title', '<title>SECRET</title>'],
+			['hidden p', '<p hidden>SECRET<b>SECRET</b></p>'],
+			['aria-hidden p', '<p aria-hidden="true">SECRET<br>SECRET</p>'],
+			['display:none p', '<p style="display:none">SECRET</p>'],
+			['ix:hidden', '<ix:hidden><p>SECRET</p></ix:hidden>'],
+		].flatMap(([label = '', element = '']) =>
+			[65, 66].flatMap((level) => [
+				{ label, level, place: 'alone', body: element },
+				{ label, level, place: 'nested', body: `<section><i>${element}</i></section>` },
+			]),
+		),
+	)('refuses $label at level $level $place from every output', ({ level, body }) => {
+		const source = `kept${body}tail`
+		const options = {
+			elements: [...SAFE_ELEMENTS, 'button', 'script', 'style', 'template', 'title'],
+		}
+		const readings = [
+			['parsed', new HTML(buildNestedHTMLSource(level - 1, source))] as const,
+			[
+				'built',
+				new HTML(buildNestedHTMLDocument(level - 1, parseDocument(source).children)),
+			] as const,
+		].flatMap(([path, page]) => [
+			[`${path} sanitize`, renderHTML(page.sanitize().document)],
+			[`${path} sanitize widened`, renderHTML(page.sanitize(options).document)],
+			[`${path} distill`, renderHTML(page.distill().document)],
+			[`${path} renderHTML`, renderHTML(page.document)],
+			[`${path} renderText`, renderText(page.document)],
+		])
+		expect(readings.filter(([, text = '']) => text.includes('SECRET'))).toEqual([])
+		expect(readings.filter(([, text = '']) => !/kept[^]*tail/.test(text))).toEqual([])
+	})
+
+	it.for([
+		{ tail: 'leaf', parsed: 'leaf', built: 'leaf' },
+		{ tail: audit, parsed: 'visible NAV-TEXT', built: 'visible NAV-TEXT ' },
+		{ tail: '<p>one</p><p>two</p>', parsed: 'one two', built: ' one  two ' },
+		{ tail: '<div><p>one</p><p>two</p></div>', parsed: 'one two', built: ' one two ' },
+		{ tail: '<p>one</p>\n<p>two</p>', parsed: 'one\ntwo', built: ' one \n two ' },
+		{ tail: '<b><p>one</p></b>two', parsed: 'one two', built: ' one two' },
+		{ tail: 'one<br>two', parsed: 'one two', built: 'one two' },
+		{ tail: 'one<hr>two', parsed: 'one two', built: 'one two' },
+		{ tail: 'one<br hidden>two', parsed: 'onetwo', built: 'onetwo' },
+		{ tail: '<br>one', parsed: 'one', built: ' one' },
+		{ tail: 'one<p></p>two', parsed: 'one two', built: 'one two' },
+		{ tail: 'one<p><img src=x></p>two', parsed: 'one two', built: 'one two' },
+		{ tail: 'one<p><!--c--></p>two', parsed: 'one two', built: 'one two' },
+		{ tail: 'one<img src=x>two', parsed: 'onetwo', built: 'onetwo' },
+		{ tail: 'visible<b>bold</b>', parsed: 'visiblebold', built: 'visiblebold' },
+		{ tail: 'a<form>x</form>b', parsed: 'ab', built: 'ab' },
+		{ tail: '<template>a<!--c-->b</template>z', parsed: 'z', built: 'z' },
+		{ tail: '<title>T</title>x', parsed: 'x', built: 'x' },
+		{ tail: '<p hidden>note</p>', parsed: '', built: '' },
+		{ tail: '<button>Buy</button>', parsed: '', built: '' },
+		{
+			tail: '<a href="javascript:x">&lt;img src=x onerror=y></a>',
+			parsed: '&lt;img src=x onerror=y&gt;',
+			built: '&lt;img src=x onerror=y&gt;',
+		},
+	])('reads $tail at level 65 as text', ({ tail, parsed, built }) => {
 		const page = new HTML(buildNestedHTMLSource(MAX_DEPTH, tail))
-		expect(renderText(page.document)).toBe(hidden.join(''))
-		const clean = page.sanitize()
-		const content = page.distill()
-		expect(renderText(clean.document)).toBe('')
-		expect(renderHTML(clean.document)).toBe(
-			`${'<div>'.repeat(MAX_DEPTH)}${'</div>'.repeat(MAX_DEPTH)}`,
+		const twin = new HTML(buildNestedHTMLDocument(MAX_DEPTH, parseDocument(tail).children))
+		const elements = [...SAFE_ELEMENTS, 'title']
+		expect({
+			parsed: renderHTML(page.document),
+			sanitized: renderHTML(page.sanitize({ elements }).document),
+			built: renderHTML(twin.document),
+			cleaned: renderHTML(twin.sanitize({ elements }).document),
+		}).toEqual({
+			parsed: buildNestedHTMLSource(MAX_DEPTH, parsed),
+			sanitized: buildNestedHTMLSource(MAX_DEPTH, parsed),
+			built: buildNestedHTMLSource(MAX_DEPTH, built),
+			cleaned: buildNestedHTMLSource(MAX_DEPTH, built),
+		})
+		expect(renderText(twin.document)).toBe(renderText(page.document))
+		expect(isHTMLDocument(twin.sanitize().document)).toBe(true)
+		expect(parseDocument(renderHTML(page.document))).toEqual(page.document)
+	})
+
+	it.for([64, 65, 200])('keeps the leaf word of a %i-level quote chain', (levels) => {
+		const source = `${'<blockquote>'.repeat(levels)}leaf${'</blockquote>'.repeat(levels)}`
+		const leaf: HTMLNode = { category: 'text', value: 'leaf' }
+		const pages = [
+			new HTML(source),
+			new HTML(buildNestedHTMLDocument(levels, [leaf], 'blockquote')),
+		]
+		for (const page of pages) {
+			const clean = page.sanitize()
+			expect(renderHTML(clean.document).match(/<blockquote>/g)).toHaveLength(MAX_DEPTH)
+			expect(renderText(clean.document)).toBe('leaf')
+			expect(renderText(page.distill().document)).toBe('leaf')
+		}
+	})
+
+	it('keeps a comment that sits directly in the level-64 element and drops one inside a replaced element', () => {
+		const readings = ['a<!--c-->b', '<p>a<!--c-->b</p>', 'a<p>b</p><!--c-->d'].map((tail) =>
+			[
+				new HTML(buildNestedHTMLSource(MAX_DEPTH, tail)),
+				new HTML(buildNestedHTMLDocument(MAX_DEPTH, parseDocument(tail).children)),
+			].map((page) => renderHTML(page.sanitize({ comments: true }).document)),
 		)
-		expect(renderHTML(content.document)).toBe('')
-		expect(hidden.filter((text) => JSON.stringify(clean.document).includes(text))).toEqual([])
-		expect(hidden.filter((text) => JSON.stringify(content.document).includes(text))).toEqual([])
+		expect(readings).toEqual(
+			[
+				['a<!--c-->b', 'a<!--c-->b'],
+				['ab', ' ab '],
+				['a b<!--c--> d', 'a b <!--c-->d'],
+			].map((row) => row.map((content) => buildNestedHTMLSource(MAX_DEPTH, content))),
+		)
+	})
+
+	it('traces the kept text of the level-64 element to its source region', () => {
+		const clean = new HTML(buildNestedHTMLSource(MAX_DEPTH, 'leaf')).sanitize()
+		const text = clean.find(isTextNode)
+		const start = '<div>'.length * MAX_DEPTH
+		expect(text === undefined ? undefined : clean.span(text)).toEqual({ start, end: start + 4 })
+	})
+
+	it('collapses the whitespace of text in the level-64 element', () => {
+		const source = `${'<blockquote class="q">'.repeat(MAX_DEPTH)}a  \nb`
+		const content = new HTML(source).distill()
+		expect(content.find(isTextNode)?.value).toBe('a b')
+		const mapped = new HTML(buildNestedHTMLSource(MAX_DEPTH, 'leaf')).map((node) =>
+			node.category === 'text' ? { category: 'text', value: 'LEAF' } : node,
+		)
+		expect(renderText(mapped.document)).toBe('LEAF')
+	})
+
+	it('counts a nested document as a level, so the sanitized tree passes the guard', () => {
+		const inner = buildNestedHTMLDocument(40, [{ category: 'text', value: 'leaf' }])
+		const page = new HTML(buildNestedHTMLDocument(40, [inner]))
+		const clean = page.sanitize().document
+		expect(isHTMLDocument(clean)).toBe(true)
+		expect(renderHTML(clean).match(/<div>/g)).toHaveLength(MAX_DEPTH - 1)
+		expect(renderText(clean)).toBe('leaf')
 	})
 
 	it('returns the first sanitize document from a second sanitize', () => {
-		const clean = new HTML(buildNestedHTMLSource(MAX_DEPTH, tail)).sanitize()
+		const clean = new HTML(buildNestedHTMLSource(MAX_DEPTH, audit)).sanitize()
 		expect(clean.sanitize().document).toEqual(clean.document)
 		expect(clean.distill().distill().document).toEqual(clean.distill().document)
 	})
 
 	it.for([
-		{ depth: 62, text: 'leaf', image: true },
-		{ depth: 63, text: 'leaf', image: true },
-		{ depth: 64, text: '', image: false },
-		{ depth: 65, text: '', image: false },
-	])('reads depth row $depth as the level rule states', ({ depth, text, image }) => {
+		{ depth: 62, image: true },
+		{ depth: 63, image: true },
+		{ depth: 64, image: false },
+		{ depth: 65, image: false },
+	])('reads depth row $depth as the level rule states', ({ depth, image }) => {
 		const leaf = new HTML(buildNestedHTMLSource(depth, 'leaf'))
-		expect(renderText(leaf.sanitize().document)).toBe(text)
-		expect(renderText(leaf.distill().document)).toBe(text)
+		expect(renderText(leaf.sanitize().document)).toBe('leaf')
+		expect(renderText(leaf.distill().document)).toBe('leaf')
 		const pixel = new HTML(
 			buildNestedHTMLSource(depth, '<img src="https://tracker.example.test/p.gif" alt="x">'),
 		)

@@ -6,6 +6,8 @@ import {
 	SAFE_URL_SCHEMES,
 	UNSAFE_ELEMENTS,
 	URL_ATTRIBUTES,
+	parseDocument,
+	parseProvenance,
 } from '@src/core'
 import { describe, expect, it } from 'vitest'
 import WHATWG_ENTITIES from './src/core/fixtures/entities.json' with { type: 'json' }
@@ -22,6 +24,7 @@ import {
 	buildHTMLAttributeInput,
 	buildHTMLCommentEnumeration,
 	buildHTMLEntityURLCorpus,
+	buildHTMLOverflowSources,
 	buildHTMLPageInput,
 	buildHTMLRoundtripCorpus,
 	buildHTMLSanitizerCorpus,
@@ -29,19 +32,25 @@ import {
 	buildHostileHTMLNode,
 	buildHostileHTMLPrototype,
 	buildMixedHTMLInput,
+	buildNestedHTMLDocument,
 	buildRevokedHTMLNode,
 	buildShadowedHTMLAllowlist,
 	buildSharedHTMLPreDocument,
 	buildURLSafetyCorpus,
 	buildURLTokenCorpus,
+	buildUncappedHTMLDocument,
+	buildWordedHTMLDocument,
 	collectContiguousGroups,
 	collectDocumentCategories,
+	collectKeptHTMLWords,
 	collectUnsafeCommentValues,
 	countHTMLChildren,
 	countHTMLLeaf,
 	countReachableHTMLNodes,
+	describeHTMLElements,
 	extractHTMLText,
 	hasAdjacentHTMLText,
+	hasRestatedHTMLOverflow,
 	measureHTMLDepth,
 	mutateHTMLPolicyCollections,
 	readHostileAllowlistOutcome,
@@ -49,6 +58,7 @@ import {
 	restoreHTMLPolicyCollections,
 	returnHTMLNonIterator,
 	throwHostileHTMLAccess,
+	TEST_SEED,
 	throwHostileHTMLGetter,
 	URL_SAFETY_GROUPS,
 	WHATWG_NAMED_ENTITIES,
@@ -428,6 +438,62 @@ describe('setup - graph builders', () => {
 		})
 		const deep = JSON.stringify(buildDeepHTMLNode(MAX_DEPTH + 1))
 		expect(deep.split('"name":"div"').length - 1).toBe(MAX_DEPTH + 1)
+	})
+
+	it('nests a chain around its tail and writes one word at each worded level', () => {
+		const tail: readonly HTMLNode[] = [{ category: 'text', value: 'a' }]
+		expect(buildNestedHTMLDocument(2, tail, 'q')).toEqual(parseDocument('<q><q>a</q></q>'))
+		expect(buildNestedHTMLDocument(0, tail).children).toEqual(tail)
+		expect(buildWordedHTMLDocument(3)).toEqual(parseDocument('<div>w1<div>w2<div>w3'))
+		const [first] = buildWordedHTMLDocument(1, true).children
+		expect(first?.category === 'element' && first.children[1] === first).toBe(true)
+	})
+
+	it('builds the uncapped tree of a source and finds what it opens past the cap', () => {
+		const [document = { category: 'document', children: [] }, ...others] = [
+			'<p>x',
+			'<br>',
+			'<svg>x',
+			'<b>x',
+		].map((tail) =>
+			buildUncappedHTMLDocument(`<li>${'<div>'.repeat(MAX_DEPTH - 1)}${tail}</div>y<li>z`),
+		)
+		expect(measureHTMLDepth(document)).toBe(MAX_DEPTH + 1)
+		expect(document.children).toHaveLength(2)
+		expect(extractHTMLText(document)).toBe('xyz')
+		expect(buildUncappedHTMLDocument('<p>a')).toEqual(parseDocument('<p>a'))
+		expect([document, ...others].map((tree) => hasRestatedHTMLOverflow(tree))).toEqual([
+			true,
+			true,
+			true,
+			false,
+		])
+		expect(hasRestatedHTMLOverflow(parseDocument('<p>a<br>'))).toBe(false)
+	})
+
+	it('generates sources that hold and lose words past the cap', () => {
+		const sources = buildHTMLOverflowSources(50, TEST_SEED)
+		expect(buildHTMLOverflowSources(50, TEST_SEED)).toEqual(sources)
+		const kept = sources.map((source) => collectKeptHTMLWords(buildUncappedHTMLDocument(source)))
+		expect(kept.some((words) => words.length > 5)).toBe(true)
+		expect(
+			sources.some(
+				(source, index) => (source.match(/w\d+/g)?.length ?? 0) > (kept[index] ?? []).length,
+			),
+		).toBe(true)
+		const [above, past] = [MAX_DEPTH - 1, MAX_DEPTH].map((depth) =>
+			collectKeptHTMLWords(
+				buildNestedHTMLDocument(depth, parseDocument('w1<svg>w2</svg><p hidden>w3</p>w4').children),
+			),
+		)
+		expect(above).toEqual(['w1', 'w2', 'w3', 'w4'])
+		expect(past).toEqual(['w1', 'w4'])
+	})
+
+	it('describes the elements of a parse and leaves its text out', () => {
+		expect(describeHTMLElements(parseProvenance('<p>a<b>c</b></p>'))).toBe(
+			'["p(b())",[{"start":0,"end":16},{"start":4,"end":12}]]',
+		)
 	})
 
 	it('shares one node per diamond layer so the node count stays linear', () => {

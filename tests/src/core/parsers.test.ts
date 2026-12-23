@@ -2,12 +2,14 @@ import type { ElementNode } from '@src/core'
 import type { MatrixTime } from '@orkestrel/test'
 import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 import {
 	MAX_DEPTH,
 	PREFORMATTED_ELEMENTS,
 	isHTMLDocument,
 	parseDocument,
 	parseProvenance,
+	pruneDocument,
 	renderHTML,
 	walkNodes,
 } from '@src/core'
@@ -38,15 +40,21 @@ import {
 	buildHTMLCommentEnumeration,
 	buildHTMLDifferentialSources,
 	buildHTMLImpliedSources,
+	buildHTMLOverflowSources,
 	buildHTMLRoundtripCorpus,
 	buildHTMLSanitizerCorpus,
 	buildMixedHTMLInput,
+	buildNestedHTMLSource,
+	buildUncappedHTMLDocument,
+	collectKeptHTMLWords,
 	collectParserMatrixCases,
 	collectUnsafeCommentValues,
 	describeHTMLParse,
 	extractHTMLText,
 	hasAdjacentHTMLText,
+	hasRestatedHTMLOverflow,
 	isHTMLRecoveryTrigger,
+	matchesUncappedHTMLParse,
 	measureHTMLDepth,
 	parseProvenanceOracle,
 } from '../../setup.js'
@@ -282,7 +290,67 @@ describe('parseDocument recovery table', () => {
 			.filter((node) => node.category === 'element' && node.name === 'li')
 			.map((node) => renderHTML(node))
 			.toArray()
-		expect(items).toEqual(['<li>ab</li>', '<li>c</li>'])
+		expect(items).toEqual(['<li>a b</li>', '<li>c</li>'])
+	})
+
+	it.for([
+		['a<!--c-->b', 'a<!--c-->b'],
+		['<p>a<!--c-->b<!DOCTYPE x>c</p>', 'abc'],
+		['<form>a<!--c--></form>b', 'b'],
+		['<b><p>one</b>two', 'one two'],
+		['<b><form>x</b>y', 'y'],
+		['<form><div></form>y', 'y'],
+		['<p hidden>x<p>y', 'y'],
+		['<select><option>a<option>b</select>c', 'c'],
+		['<svg>x', ''],
+		['<title>&lt;b></title>x<textarea>\ny</textarea>', 'x'],
+		['a<script>x()<p></script><style>p{}</style>b', 'ab'],
+		['<br>a<br><br>b<br>', 'a b'],
+		['a <p>b</p>\nc', 'a b\nc'],
+		['a&#10;<p>b', 'a\nb'],
+		['a<svg><p>x</p></svg>b', 'ab'],
+	])('reads %j past MAX_DEPTH as %j', ([tail = '', content = '']) => {
+		const document = parseDocument(buildNestedHTMLSource(MAX_DEPTH, tail))
+		expect(renderHTML(document)).toBe(buildNestedHTMLSource(MAX_DEPTH, content))
+		expect(isHTMLDocument(document)).toBe(true)
+		expect(hasAdjacentHTMLText(document)).toBe(false)
+	})
+
+	it('keeps every word outside a refused element past MAX_DEPTH and none inside one on generated sources', () => {
+		const mismatches = buildHTMLOverflowSources(4_000, TEST_SEED).flatMap((source) => {
+			const uncapped = buildUncappedHTMLDocument(source)
+			const kept = collectKeptHTMLWords(uncapped)
+			const parsed = extractHTMLText(parseDocument(source)).match(/w\d+/g) ?? []
+			const pruned = pruneDocument(uncapped, (node) => [node])[0]
+			const built = extractHTMLText(pruned).match(/w\d+/g) ?? []
+			return isDeepStrictEqual([parsed, built], [kept, kept])
+				? []
+				: [{ source: source.replaceAll('<div>', ''), kept, parsed, built }]
+		})
+		expect(mismatches).toEqual([])
+	})
+
+	it('keeps the word boundary inside the level-64 element that read it', () => {
+		const document = parseDocument(`${'<div>'.repeat(MAX_DEPTH - 1)}<b>a<br></b>c`)
+		expect(extractHTMLText(document)).toBe('ac')
+	})
+
+	it('spans the text past MAX_DEPTH by its own source pieces', () => {
+		const source = `${'<div>'.repeat(MAX_DEPTH)}a<p>b<script>x()</script></p>c`
+		const [document, spans] = parseProvenance(source)
+		const text = walkNodes(document).find((node) => node.category === 'text')
+		expect(text).toEqual({ category: 'text', value: 'a b c' })
+		expect(text === undefined ? undefined : spans.get(text)).toEqual({
+			start: source.indexOf('a<p>'),
+			end: source.length,
+		})
+		expect(spans.size).toBe(walkNodes(document).toArray().length)
+	})
+
+	it.for([64, 65, 200])('keeps the leaf word of a %i-level quote chain', (levels) => {
+		const document = parseDocument(`${'<blockquote>'.repeat(levels)}leaf`)
+		expect(measureHTMLDepth(document)).toBe(MAX_DEPTH)
+		expect(extractHTMLText(document)).toBe('leaf')
 	})
 
 	it('closes the nearest matching tag and implicitly closes spanned elements on mis-nested closes', () => {
@@ -552,14 +620,20 @@ describe('parseProvenance differential against the bec4eac walk', () => {
 			...buildHTMLSanitizerCorpus().map((entry) => entry.source),
 		]
 		const compared = sources.filter((source) => !isHTMLRecoveryTrigger(source))
+		const restated = compared.filter((source) =>
+			hasRestatedHTMLOverflow(buildUncappedHTMLDocument(source)),
+		)
 		const mismatches = compared.filter(
 			(source) =>
-				describeHTMLParse(parseProvenance(source)) !==
-					describeHTMLParse(parseProvenanceOracle(source)) ||
-				JSON.stringify(parseDocument(source)) !== JSON.stringify(parseProvenanceOracle(source)[0]),
+				JSON.stringify(parseProvenance(source)[0]) !== JSON.stringify(parseDocument(source)) ||
+				(!restated.includes(source) &&
+					describeHTMLParse(parseProvenance(source)) !==
+						describeHTMLParse(parseProvenanceOracle(source))),
 		)
 		expect(compared.length).toBeGreaterThan(sources.length * 0.9)
+		expect(restated).toHaveLength(4)
 		expect(mismatches).toEqual([])
+		expect(restated.filter((source) => !matchesUncappedHTMLParse(source))).toEqual([])
 	})
 
 	it(
@@ -579,14 +653,33 @@ describe('parseProvenance differential against the bec4eac walk', () => {
 	)
 
 	it('closes the element the oracle closes on generated implied-close sequences', () => {
-		const sources = buildHTMLImpliedSources(4_000, TEST_SEED)
+		const sources = buildHTMLImpliedSources(4_000, TEST_SEED).filter(
+			(source) => !isHTMLRecoveryTrigger(source),
+		)
+		const restated = sources.filter((source) =>
+			hasRestatedHTMLOverflow(buildUncappedHTMLDocument(source)),
+		)
 		const mismatches = sources.filter(
 			(source) =>
-				!isHTMLRecoveryTrigger(source) &&
+				!restated.includes(source) &&
 				describeHTMLParse(parseProvenance(source)) !==
 					describeHTMLParse(parseProvenanceOracle(source)),
 		)
+		expect(restated).toHaveLength(724)
 		expect(mismatches).toEqual([])
+		// Each of these ends an inline level-64 element after a block, and the parser writes no boundary at that edge.
+		expect(
+			restated
+				.filter((source) => !matchesUncappedHTMLParse(source))
+				.map((source) => source.replaceAll('<div>', '')),
+		).toEqual([
+			'<caption>x<figcaption>x<plaintext>x<dir>x</plaintext>x',
+			'<ruby>x<main>x<noembed>x<p>x<iframe>x<button>x</noembed>x',
+			'<template>x<th>x<option>xx</option>x<colgroup>x</main>x',
+			'<ul>x<noscript>x<xmp>x<summary>x</noscript>x<frameset>x',
+			'<form>x<button>x<param>x<listing>x<tbody>x</button>x<th>x',
+			'<html>x<optgroup>x<template>x<thead>x</param>x<optgroup>x',
+		])
 		expect(renderHTML(parseDocument('<li>a<p>b<li>c'))).toBe('<li>a<p>b</p></li><li>c</li>')
 	})
 

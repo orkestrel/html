@@ -1,10 +1,13 @@
 import type {
+	CommentNode,
+	DoctypeNode,
 	ElementNode,
 	HTMLDocument,
 	HTMLNode,
 	HTMLParseInterface,
 	HTMLParseOptions,
 	HTMLParseResult,
+	HTMLScan,
 	HTMLSpan,
 	HTMLTag,
 	HTMLOpenPosition,
@@ -12,6 +15,8 @@ import type {
 } from './types.js'
 import { attempt, pinMembers } from '@orkestrel/contract'
 import {
+	BLOCK_ELEMENTS,
+	HTML_WHITESPACE,
 	IMPLIED_BARRIERS,
 	IMPLIED_CLOSERS,
 	LITERAL_ELEMENTS,
@@ -25,6 +30,7 @@ import {
 	decodeEntities,
 	findOpenPosition,
 	lowercaseASCII,
+	matchesRefusedElement,
 	normalizeSource,
 	projectDepth,
 	projectSpan,
@@ -46,7 +52,8 @@ import {
  * spans than the host holds in one collection - one for each element, comment, and doctype,
  * one for each text piece before adjacent pieces merge, and one for the document - the map
  * is empty and the document is complete. A start tag opened past {@link MAX_DEPTH} whose name
- * the host cannot index opens nothing, so its close tag matches as if it were absent.
+ * the host cannot index opens nothing, so its close tag matches as if it were absent and its
+ * text is kept.
  *
  * @example
  * ```ts
@@ -78,6 +85,10 @@ export class HTMLParse implements HTMLParseInterface {
 	readonly #closable: readonly string[] = [...Object.keys(IMPLIED_CLOSERS), 'head']
 	readonly #result: HTMLParseResult
 	#index = 0
+	// Holds the overflow index of the outermost refused element open past the cap; its text is dropped.
+	#refused: number | undefined
+	// Holds true from a word boundary past the cap until the next text.
+	#apart = false
 	// Latches after a tag scan before a letter fails, because no later `>` then sits outside a closed quote.
 	#exhausted = false
 
@@ -99,9 +110,7 @@ export class HTMLParse implements HTMLParseInterface {
 			if (this.#source.startsWith('<!--', this.#index)) {
 				const comment = scanComment(this.#source, this.#index)
 				if (comment !== undefined) {
-					parent.children.push(comment.node)
-					this.#record(comment.node, projectSpan(this.#shifts, this.#index, comment.next))
-					this.#index = comment.next
+					this.#attach(comment)
 					continue
 				}
 			}
@@ -113,9 +122,7 @@ export class HTMLParse implements HTMLParseInterface {
 			) {
 				const doctype = scanDoctype(this.#source, this.#index)
 				if (doctype !== undefined) {
-					parent.children.push(doctype.node)
-					this.#record(doctype.node, projectSpan(this.#shifts, this.#index, doctype.next))
-					this.#index = doctype.next
+					this.#attach(doctype)
 					continue
 				}
 				if (this.#source.indexOf('>', this.#index + 2) < 0) {
@@ -126,9 +133,7 @@ export class HTMLParse implements HTMLParseInterface {
 			if (marker === 33 || marker === 63) {
 				const comment = scanComment(this.#source, this.#index)
 				if (comment !== undefined) {
-					parent.children.push(comment.node)
-					this.#record(comment.node, projectSpan(this.#shifts, this.#index, comment.next))
-					this.#index = comment.next
+					this.#attach(comment)
 					continue
 				}
 			}
@@ -166,7 +171,7 @@ export class HTMLParse implements HTMLParseInterface {
 					tag.name,
 					LITERAL_ELEMENTS.includes(tag.name),
 				)
-				this.#record(raw.node, projectSpan(this.#shifts, raw.span.start, raw.span.end))
+				// Every raw and literal element is refused, so past the cap its body goes with it.
 				if (this.#stack.length <= MAX_DEPTH) {
 					const element: ElementNode = {
 						category: 'element',
@@ -175,23 +180,24 @@ export class HTMLParse implements HTMLParseInterface {
 						children: [raw.node],
 					}
 					current.children.push(element)
+					this.#record(raw.node, projectSpan(this.#shifts, raw.span.start, raw.span.end))
 					this.#record(element, projectSpan(this.#shifts, tokenStart, raw.next))
-				} else {
-					current.children.push(raw.node)
 				}
 				this.#index = raw.next
 				continue
 			}
 			if (VOID_ELEMENTS.includes(tag.name)) {
+				const element: ElementNode = {
+					category: 'element',
+					name: tag.name,
+					attributes: tag.attributes,
+					children: [],
+				}
 				if (this.#stack.length <= MAX_DEPTH) {
-					const element: ElementNode = {
-						category: 'element',
-						name: tag.name,
-						attributes: tag.attributes,
-						children: [],
-					}
 					current.children.push(element)
 					this.#record(element, projectSpan(this.#shifts, tokenStart, tag.next))
+				} else if (!matchesRefusedElement(element)) {
+					this.#part(tag.name)
 				}
 				continue
 			}
@@ -203,6 +209,14 @@ export class HTMLParse implements HTMLParseInterface {
 					if (!attempt(() => this.#overflowPositions.set(tag.name, [overflow])).success) continue
 				} else {
 					positions.push(this.#overflow.length)
+				}
+				if (this.#refused === undefined) {
+					const { name, attributes } = tag
+					if (matchesRefusedElement({ category: 'element', name, attributes, children: [] })) {
+						this.#refused = this.#overflow.length
+					} else {
+						this.#part(name)
+					}
 				}
 				this.#overflow.push(tag.name)
 				continue
@@ -267,10 +281,34 @@ export class HTMLParse implements HTMLParseInterface {
 
 	#append(value: string, start: number, end: number): void {
 		const parent = this.#stack[this.#stack.length - 1]
-		if (parent === undefined) return
-		const node: TextNode = { category: 'text', value }
+		if (parent === undefined || this.#refused !== undefined || value === '') return
+		const last = parent.children[parent.children.length - 1]
+		const spaced =
+			!this.#apart ||
+			last === undefined ||
+			HTML_WHITESPACE.includes(value.charAt(0)) ||
+			(last.category === 'text' &&
+				HTML_WHITESPACE.includes(last.value.charAt(last.value.length - 1)))
+		const node: TextNode = { category: 'text', value: spaced ? value : ` ${value}` }
+		this.#apart = false
 		parent.children.push(node)
 		this.#record(node, projectSpan(this.#shifts, start, end))
+	}
+
+	// Adds a comment or doctype, and drops one inside an element past the cap.
+	#attach(scan: HTMLScan<CommentNode | DoctypeNode>): void {
+		if (this.#overflow.length === 0) {
+			this.#stack[this.#stack.length - 1]?.children.push(scan.node)
+			this.#record(scan.node, projectSpan(this.#shifts, this.#index, scan.next))
+		}
+		this.#index = scan.next
+	}
+
+	// Marks a word boundary where a kept block or `br` past the cap starts or ends.
+	#part(name: string): void {
+		if (this.#refused === undefined && (name === 'br' || BLOCK_ELEMENTS.includes(name))) {
+			this.#apart = true
+		}
 	}
 
 	#blank(start: number, end: number): number {
@@ -314,7 +352,10 @@ export class HTMLParse implements HTMLParseInterface {
 			const positions = this.#overflowPositions.get(removed)
 			positions?.pop()
 			if (positions?.length === 0) this.#overflowPositions.delete(removed)
+			this.#part(removed)
+			if (this.#refused === this.#overflow.length) this.#refused = undefined
 		}
+		if (this.#stack.length > stackTarget) this.#apart = false
 		while (this.#stack.length > stackTarget) {
 			const removed = this.#stack.pop()
 			if (removed === undefined) continue

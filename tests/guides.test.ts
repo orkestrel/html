@@ -513,12 +513,14 @@ await new GuideCommand({
 			expect(renderHTML(createHTML(renderHTML(clean)).sanitize().document)).toBe(renderHTML(clean))
 		})
 
-		it('drops content past the deepest parsed level and refuses a container at two positions', () => {
+		it('keeps the words past the deepest parsed level, drops a refused element there, and refuses a container at two positions', () => {
 			const tail = 'visible<script>steal()</script><div hidden>secret</div>'
-			const deep = createHTML(`${'<div>'.repeat(MAX_DEPTH)}${tail}${'</div>'.repeat(MAX_DEPTH)}`)
-			expect(renderText(deep.document)).toBe('visiblesteal()secret')
-			expect(renderText(deep.sanitize().document)).toBe('')
-			expect(renderText(deep.distill().document)).toBe('')
+			const deep = createHTML(
+				`${'<div>'.repeat(MAX_DEPTH)}${tail}<nav>menu</nav>${'</div>'.repeat(MAX_DEPTH)}`,
+			)
+			expect(renderText(deep.document)).toBe('visible menu')
+			expect(renderText(deep.sanitize().document)).toBe('visible menu')
+			expect(renderText(deep.distill().document)).toBe('visible menu')
 			const shallow = createHTML(
 				`${'<div>'.repeat(MAX_DEPTH - 2)}${tail}${'</div>'.repeat(MAX_DEPTH - 2)}`,
 			)
@@ -700,11 +702,11 @@ await new GuideCommand({
 				'const clean = page.sanitize().document',
 				'renderHTML(createHTML(clean).sanitize().document) === renderHTML(clean) // true',
 				'renderHTML(createHTML(renderHTML(clean)).sanitize().document) === renderHTML(clean) // true',
-				'the element at level `MAX_DEPTH` keeps no children, so a `script` body or a `hidden` region the parser flattened there never survives as text.',
-				'The element at nesting level `MAX_DEPTH`, the deepest level the parser builds, keeps no children, so a region the parser flattened into text there is dropped rather than kept as prose.',
+				'goes whole in the parser and in the sanitizer, so a `script` body or a `hidden` region there never survives as text.',
+				'Past level `MAX_DEPTH` a `boilerplate` region is already text, so its words stay.',
 				'A document or element reached a second time, through a cycle or a second parent, is refused; a text, comment, or doctype leaf can sit at several positions.',
 				'Reduces an HTML node bottom-up over an iterative post-order walk, the one spine every tree pass folds on.',
-				'`<html><head><title>Weekly</title></head><body><p>B</p></body></html>` sanitizes to `<p>B</p>`, not `Weekly<p>B</p>`. An allowlist that names `title` keeps it, and the result reads `<title>Weekly</title><p>B</p>`.',
+				'`<html><head><title>Weekly</title></head><body><p>B</p></body></html>` sanitizes to `<p>B</p>`, not `Weekly<p>B</p>`. An allowlist that names `title` keeps it down to level `MAX_DEPTH`, and the result reads `<title>Weekly</title><p>B</p>`.',
 				'and neither is `javascript&\\tcolon;`, whose tab hides the reference from the first decode and is gone before the second.',
 				"so `<div>one</div><div>two</div>` renders as `' one two '`, never `'onetwo'`",
 				'so `<pre>a   <b>b   c</b></pre>` keeps every space, inside the `b` too.',

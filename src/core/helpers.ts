@@ -42,12 +42,14 @@ import {
 	HTML_STANDARD_ELEMENTS,
 	LITERAL_ELEMENTS,
 	MAX_DEPTH,
+	METADATA_ELEMENTS,
 	NAMED_ENTITIES,
 	PREFORMATTED_ELEMENTS,
 	RAW_ELEMENTS,
 	SAFE_URL_SCHEMES,
 	TABLE_ALIGNMENTS,
 	TABLE_CELL_ELEMENTS,
+	UNSAFE_ELEMENTS,
 	URL_ATTRIBUTES,
 	VOID_ELEMENTS,
 } from './constants.js'
@@ -123,7 +125,7 @@ export function projectSpan(shifts: readonly number[], start: number, end: numbe
  * depth-overflow stacks.
  *
  * @remarks
- * The overflow stack holds the elements the depth cap refused to represent, so every
+ * The overflow stack holds the elements the depth cap did not represent, so every
  * position recorded there sits deeper than every represented position. An occurrence in
  * overflow therefore wins outright, and only its absence makes the represented stack the
  * answer.
@@ -325,6 +327,30 @@ export function matchesHiddenElement(element: ElementNode): boolean {
 		)
 	})
 	return outcome.success ? outcome.value : false
+}
+
+/**
+ * Determines whether an element past {@link MAX_DEPTH} goes whole - its name is in
+ * `UNSAFE_ELEMENTS` or `METADATA_ELEMENTS`, or {@link matchesHiddenElement} accepts it.
+ *
+ * @param element - The element to inspect; its children are not read
+ * @returns True if no reading past the cap keeps the element's words; false otherwise
+ *
+ * @example
+ * ```ts
+ * import { matchesRefusedElement } from '@orkestrel/html'
+ *
+ * matchesRefusedElement({ category: 'element', name: 'title', attributes: [], children: [] }) // true
+ * matchesRefusedElement({ category: 'element', name: 'nav', attributes: [], children: [] }) // false
+ * ```
+ */
+export function matchesRefusedElement(element: ElementNode): boolean {
+	const name = element.name.toLowerCase()
+	return (
+		UNSAFE_ELEMENTS.includes(name) ||
+		METADATA_ELEMENTS.includes(name) ||
+		matchesHiddenElement(element)
+	)
 }
 
 /**
@@ -1503,15 +1529,70 @@ export function collapseSpace(value: string): string {
 }
 
 /**
+ * Renders the words beneath a node past {@link MAX_DEPTH} as one string, in document order.
+ *
+ * @remarks
+ * Text is verbatim. A `BLOCK_ELEMENTS` member writes one space at each edge and a `br` writes
+ * one, and boundaries that touch share one space. A comment, a doctype, and an element
+ * {@link matchesRefusedElement} accepts write nothing. Each container expands once, so a cycle
+ * ends. The walk catches nothing: a malformed node's error reaches the caller.
+ *
+ * @param node - The node to read
+ * @param reached - The containers the pass has already expanded; each is skipped
+ * @returns The text, and the containers this call expanded
+ *
+ * @example
+ * ```ts
+ * import { parseDocument, renderOverflow } from '@orkestrel/html'
+ *
+ * renderOverflow(parseDocument('one<p>two</p><script>x()</script>'), new Set())[0] // 'one two '
+ * ```
+ */
+export function renderOverflow(
+	node: HTMLNode,
+	reached: ReadonlySet<HTMLNode>,
+): readonly [text: string, reached: ReadonlySet<HTMLNode>] {
+	const pieces: string[] = []
+	const expanded = new Set<HTMLNode>()
+	const stack: Array<{ readonly node: HTMLNode; readonly final: boolean }> = [
+		{ node, final: false },
+	]
+	while (stack.length > 0) {
+		const frame = stack.pop()
+		if (frame === undefined) continue
+		const current = frame.node
+		if (current.category === 'text' && current.value !== '') pieces.push(current.value)
+		if (current.category !== 'document' && current.category !== 'element') continue
+		if (!frame.final) {
+			if (reached.has(current) || expanded.has(current)) continue
+			if (current.category === 'element' && matchesRefusedElement(current)) continue
+		}
+		const name = current.category === 'element' ? current.name.toLowerCase() : ''
+		const boundary = name === 'br' || BLOCK_ELEMENTS.includes(name)
+		if (boundary && pieces[pieces.length - 1] !== ' ') pieces.push(' ')
+		if (frame.final || VOID_ELEMENTS.includes(name)) continue
+		expanded.add(current)
+		if (boundary) stack.push({ node: current, final: true })
+		const children = [...Iterator.from(current.children)]
+		for (let index = children.length - 1; index >= 0; index -= 1) {
+			const child = children[index]
+			if (child !== undefined) stack.push({ node: child, final: false })
+		}
+	}
+	return [pieces.join(''), expanded]
+}
+
+/**
  * Serializes an HTML node to canonical, safety-bounded HTML.
  *
  * @remarks
  * Never throws: it refuses a construct rather than emit an unsafe one. Invalid element
  * names unwrap to their children. A raw body that {@link findRawClose} does not end at the
- * close tag written after it is dropped. Descent stops after {@link MAX_DEPTH}. A container
- * reached a second time renders with no children, so a hand-built cycle ends; a raw or
- * literal element reads its text children from the node itself, so it writes its own text at
- * each position.
+ * close tag written after it is dropped. A document or element past {@link MAX_DEPTH} writes
+ * the encoded text {@link renderOverflow} answers. A container reached a second time renders
+ * with no children, or not at all past the cap, so a hand-built cycle ends; a raw or literal
+ * element down to the cap reads its text children from the node itself, so it writes its own
+ * text at each position.
  *
  * @param node - The node or document to serialize
  * @returns Canonical HTML, or `''` if a malformed value prevents serialization, the output
@@ -1526,21 +1607,32 @@ export function collapseSpace(value: string): string {
  * ```
  */
 export function renderHTML(node: HTMLNode): string {
-	const outcome = attempt(() =>
-		reduceNodes<number, string>(
+	const outcome = attempt(() => {
+		const reached = new Set<HTMLNode>()
+		return reduceNodes<number, string>(
 			node,
 			-1,
-			(current, depth) =>
-				depth < MAX_DEPTH &&
-				(current.category === 'document' ||
-					(current.category === 'element' && !RAW_ELEMENTS.includes(current.name.toLowerCase())))
-					? current.category === 'document'
-						? 0
-						: depth + 1
-					: undefined,
-			(current, _depth, parts) => renderHTMLPart(current, parts ?? []),
-		),
-	)
+			(current, depth) => {
+				if (depth >= MAX_DEPTH || reached.has(current)) return undefined
+				if (current.category === 'element' && RAW_ELEMENTS.includes(current.name.toLowerCase())) {
+					return undefined
+				}
+				reached.add(current)
+				return current.category === 'document' ? 0 : depth + 1
+			},
+			(current, depth, parts) => {
+				if (
+					depth < MAX_DEPTH ||
+					(current.category !== 'document' && current.category !== 'element')
+				) {
+					return renderHTMLPart(current, parts ?? [])
+				}
+				const [text, overflow] = renderOverflow(current, reached)
+				for (const container of overflow) reached.add(container)
+				return encodeText(text)
+			},
+		)
+	})
 	return outcome.success ? outcome.value : ''
 }
 
@@ -1553,9 +1645,10 @@ export function renderHTML(node: HTMLNode): string {
  * and `textarea` elements and remains verbatim inside them. Script and style bodies are
  * excluded; title and textarea text remains. A text node shared by several positions renders
  * at each of them, and a container reached a second time renders its boundaries with no
- * children. Heading level, link destination, list marker, nesting depth, image attributes,
- * code fence, and code language are all lossy: this is the projection that keeps the reading
- * order and drops the rest.
+ * children. A document or element past {@link MAX_DEPTH} renders the text
+ * {@link renderOverflow} answers and nothing else. Heading level, link destination, list
+ * marker, nesting depth, image attributes, code fence, and code language are all lossy: this
+ * is the projection that keeps the reading order and drops the rest.
  *
  * @param node - The node or document to project
  * @returns Structural plain text, or `''` if a malformed value prevents the projection or the
@@ -1589,7 +1682,7 @@ export function renderText(node: HTMLNode): string {
 			},
 		]
 		const segments: Array<{ readonly value: string; readonly mode: HTMLTextMode }> = []
-		const expanded = new Set<object>()
+		const expanded = new Set<HTMLNode>()
 		const tables = new Set<object>()
 		const rows = new Set<object>()
 		while (stack.length > 0) {
@@ -1615,6 +1708,12 @@ export function renderText(node: HTMLNode): string {
 				continue
 			}
 			if (current.category !== 'document' && current.category !== 'element') continue
+			if (frame.depth >= MAX_DEPTH) {
+				const [value, overflow] = renderOverflow(current, expanded)
+				for (const container of overflow) expanded.add(container)
+				if (value !== '') stack.push({ ...frame, node: { category: 'text', value } })
+				continue
+			}
 			const name = current.category === 'element' ? current.name.toLowerCase() : undefined
 			if (name !== undefined && RAW_ELEMENTS.includes(name)) continue
 			const table = current.category === 'element' && name === 'table' ? current : frame.table
@@ -1639,7 +1738,6 @@ export function renderText(node: HTMLNode): string {
 				!TABLE_CELL_ELEMENTS.includes(name) &&
 				(BLOCK_ELEMENTS.includes(name) || name === 'br')
 			if (boundary) segments.push({ value: '\n', mode: 'normal' })
-			if (frame.depth >= MAX_DEPTH) continue
 			stack.push({
 				node: current,
 				depth: frame.depth,
@@ -1883,9 +1981,9 @@ export function foldNode<T>(node: HTMLNode, handlers: HTMLHandlerMap<T>): T {
  *
  * @remarks
  * The handler receives children after their rewrites. A subtree whose descendants and
- * own handler result are unchanged retains its original reference. Descent stops at
- * {@link MAX_DEPTH}; the capped subtree passes through unchanged. A container reached a
- * second time is handed to the handler with no children.
+ * own handler result are unchanged retains its original reference. A document or element past
+ * {@link MAX_DEPTH} passes through unchanged and never reaches the handler. A container
+ * reached a second time is handed to the handler with no children.
  *
  * @param document - The document to rewrite
  * @param rewrite - The bottom-up rewrite handler
@@ -1915,9 +2013,14 @@ export function rewriteDocument(
 			document,
 			-1,
 			(current, depth) =>
-				current.category === 'document' ? 0 : depth < MAX_DEPTH ? depth + 1 : undefined,
+				depth < MAX_DEPTH ? (current.category === 'document' ? 0 : depth + 1) : undefined,
 			(current, depth, rebuilt) => {
-				if (current.category !== 'document' && depth >= MAX_DEPTH) return current
+				if (
+					depth >= MAX_DEPTH &&
+					(current.category === 'document' || current.category === 'element')
+				) {
+					return current
+				}
 				const children = rebuilt ?? []
 				const changed =
 					(current.category === 'document' || current.category === 'element') &&
@@ -2118,10 +2221,10 @@ export function extractRegion(
  * children already pruned and flattened, so keeping a node needs no reconstruction and a
  * subtree nothing changed keeps its reference. The root is handled last and its handler is
  * expected to return the rebuilt document; a result that is not one is treated as the new
- * root's children. An element at nesting level {@link MAX_DEPTH}, counting a document's
- * child as level 1 and the deepest level the parser builds, is handed no children, so the
- * overflow content the parser appends there is never kept. A container reached a second
- * time is handed no children either.
+ * root's children. A nested document counts as a level. In place of a document or element past
+ * {@link MAX_DEPTH} the handler receives one text node holding what {@link renderOverflow}
+ * answers, and nothing when that is empty. A container reached a second time is handed no
+ * children.
  *
  * @param document - The document to rebuild
  * @param prune - The bottom-up handler mapping one node to the nodes that replace it
@@ -2145,28 +2248,39 @@ export function pruneDocument(
 ): HTMLDerivation<HTMLDocument> {
 	const origins: HTMLOrigin[] = []
 	const outcome = attempt((): HTMLDerivation<HTMLDocument> => {
+		const reached = new Set<HTMLNode>()
 		const replacements = reduceNodes<number, readonly HTMLNode[]>(
 			document,
 			0,
-			(current, level) =>
-				level < MAX_DEPTH ? (current.category === 'document' ? 1 : level + 1) : undefined,
-			(current, _level, groups) => {
+			(current, level) => {
+				if (level > MAX_DEPTH || reached.has(current)) return undefined
+				reached.add(current)
+				return level + 1
+			},
+			(current, level, groups) => {
+				const container = current.category === 'document' || current.category === 'element'
+				const [value, overflow] =
+					container && level > MAX_DEPTH ? renderOverflow(current, reached) : []
+				for (const node of overflow ?? []) reached.add(node)
+				if (value === '') return []
 				const children = (groups ?? []).flatMap((group) => [...Iterator.from(group)])
 				const changed =
-					(current.category === 'document' || current.category === 'element') &&
+					container &&
 					(children.length !== current.children.length ||
 						children.some((child, index) => child !== current.children[index]))
 				const candidate: HTMLNode =
-					changed && current.category === 'document'
-						? { category: 'document', children }
-						: changed && current.category === 'element'
-							? {
-									category: 'element',
-									name: current.name,
-									attributes: current.attributes,
-									children,
-								}
-							: current
+					value !== undefined
+						? { category: 'text', value }
+						: changed && current.category === 'document'
+							? { category: 'document', children }
+							: changed && current.category === 'element'
+								? {
+										category: 'element',
+										name: current.name,
+										attributes: current.attributes,
+										children,
+									}
+								: current
 				if (candidate !== current) origins.push([candidate, current])
 				const replaced = prune(candidate)
 				if (replaced.length === 1) {
