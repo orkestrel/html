@@ -862,9 +862,9 @@ export function parseStartTag(html: string, offset: number): HTMLStartTag | unde
  *
  * @remarks
  * A trailing solidus is dropped rather than recorded. The tag ends at the first `>` outside a
- * quoted value. A quoted value with no closing mark, or with a `<` before a closing mark that no
- * white space, `/`, or `>` follows, recovers at the next `>` instead of trusting the markup
- * that follows it.
+ * quoted value. A quoted value closes at the next mark of its kind, whatever follows that mark,
+ * unless the value holds both `<` and `>` and no white space, `/`, or `>` follows the mark. A
+ * value that never closes ends the tag at the first `>` after its opening mark.
  *
  * @param html - The normalized HTML source
  * @param offset - The offset of the opening `<`
@@ -930,6 +930,7 @@ export function scanTag(html: string, offset: number): HTMLTag | undefined {
 			if (
 				mark < 0 ||
 				(!separated &&
+					scanHTMLIndex(index + 1, mark, (position) => html.charCodeAt(position) !== 62) < mark &&
 					scanHTMLIndex(index + 1, mark, (position) => html.charCodeAt(position) !== 60) < mark)
 			) {
 				const recovery = html.indexOf('>', index + 1)

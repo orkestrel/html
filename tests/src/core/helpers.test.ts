@@ -723,6 +723,11 @@ describe('scanning pieces', () => {
 		['<p b="xy>z"c>', 13],
 		['<p b="x<y>z"', 10],
 		['</p b="x>y', 9],
+		['<p class="a<b"title="u>v" hidden>', 33],
+		['<p a="x<y"b c=">" hidden>', 25],
+		['</p b="x<y"c d="u>v">', 21],
+		[`<p b="x<y"c='u<v'd=">">`, 23],
+		[`<p a="x b='>' c>`, 12],
 	] as const)('`scanTag` reads a quoted value whole in %j when it closes', ([source, next]) => {
 		expect(scanTag(source, 0)?.next).toBe(next)
 	})
@@ -824,6 +829,7 @@ describe('scanning pieces', () => {
 		['textarea', 'a</textarea b="x>y">z', 20, true],
 		['script', 'a</script b="x>y">z', 18, true],
 		['style', 'a</style b="x>y<i>z', 14, true],
+		['style', 'a</style b="x<y"c d="u>v">z', 26, true],
 		['style', 'a</style b="x>y" ', 17, false],
 	] as const)(
 		'`scanRawText` ends a %s close tag where `scanTag` ends it in %j',

@@ -2904,20 +2904,22 @@ export function scanTagOracle(html: string, offset: number): HTMLTag | undefined
 			parts.push({ next, value: html.slice(index, next) })
 			continue
 		}
-		const closed = /(["'])(?:(?!\1)[^])*\1(?=[\t\n\f\r />])|"[^"<]*"|'[^'<]*'/y
+		const closed = /(["'])(?:(?!\1)[^])*\1(?=[\t\n\f\r />])|"[^"<]*"|'[^'<]*'|"[^">]*"|'[^'>]*'/y
 		closed.lastIndex = valueStart
 		if (closed.test(html)) {
 			parts.push({ next: closed.lastIndex, value: html.slice(index, closed.lastIndex) })
 			continue
 		}
-		const recovery = html.indexOf('>', valueStart + 1)
-		if (recovery < 0) return undefined
-		const source = [...parts.map((part) => part.value), html.slice(index, recovery)].join('')
+		const open = /([^>]*)>/y
+		open.lastIndex = valueStart
+		const [, value] = open.exec(html) ?? []
+		if (value === undefined) return undefined
+		const source = [...parts.map((part) => part.value), text, value].join('')
 		return {
 			name,
 			attributes: final ? [] : scanAttributesOracle(source),
 			final,
-			next: recovery + 1,
+			next: open.lastIndex,
 		}
 	}
 }

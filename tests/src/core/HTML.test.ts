@@ -1630,6 +1630,30 @@ describe('content past the deepest parsed level', () => {
 			deep: 'tail',
 		},
 		{
+			source: '<p class="a<b"title="u>v" hidden>SECRET</p>',
+			parsed: '<p class="a<b" title="u>v" hidden>SECRET</p>',
+			text: '',
+			deep: '',
+		},
+		{
+			source: '<p a="x<y"b c=">" hidden>SECRET</p>',
+			parsed: '<p a="x<y" b c=">" hidden>SECRET</p>',
+			text: '',
+			deep: '',
+		},
+		{
+			source: '<p>a</p b="x<y"c d="u>SECRET">tail',
+			parsed: '<p>a</p>tail',
+			text: 'a\ntail',
+			deep: 'a tail',
+		},
+		{
+			source: '<style></style b="x<y"c d="u>SECRET">tail',
+			parsed: '<style></style>tail',
+			text: 'tail',
+			deep: 'tail',
+		},
+		{
 			source: '<textarea></textarea a="x>SECRET">tail',
 			parsed: '<textarea></textarea>tail',
 			text: 'tail',

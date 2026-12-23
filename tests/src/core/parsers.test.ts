@@ -686,9 +686,14 @@ describe('parseProvenance differential against the bec4eac walk', () => {
 			const enumerated = buildHTMLAlphabetSources('<>"\'=/ ap', 6)
 			// The shortest source a quoted `>` or `<` decides has 8 characters, so each lead opens a value first.
 			const tails = buildHTMLAlphabetSources('<>"\'=/ ap', 5)
-			const led = ['<p a" a="', '</p a="', '<style></style a="'].flatMap((lead) =>
-				tails.map((tail) => `${lead}${tail}`),
-			)
+			const led = [
+				'<p a" a="',
+				'</p a="',
+				'<style></style a="',
+				'<p a="<"a="',
+				'</p a="<"a="',
+				'<style></style a="<"a="',
+			].flatMap((lead) => tails.map((tail) => `${lead}${tail}`))
 			const seeded = buildHTMLTagEndSources(50_000, TEST_SEED).filter(
 				(source) => !isHTMLRecoveryTrigger(source),
 			)
@@ -698,7 +703,7 @@ describe('parseProvenance differential against the bec4eac walk', () => {
 					describeHTMLParse(parseProvenanceOracle(source)),
 			)
 			expect(enumerated).toHaveLength(597_870)
-			expect(led).toHaveLength(199_287)
+			expect(led).toHaveLength(398_574)
 			expect(seeded).toHaveLength(48_729)
 			expect(mismatches.slice(0, 20)).toEqual([])
 		},

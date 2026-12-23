@@ -533,8 +533,10 @@ describe('setup - graph builders', () => {
 			'<p b="x<y>z"c>',
 			'<p b="x>y<i>',
 			'<p b="x>y" ',
+			'<p a="x<y"b c=">" hidden>',
+			"</p b='x<y'c d='u>v'>",
 		].map((source) => scanTagOracle(source, 0)?.next)
-		expect(ends).toEqual([16, 14, 13, 10, 8, undefined])
+		expect(ends).toEqual([16, 14, 13, 10, 8, undefined, 25, 21])
 	})
 
 	it('ends a raw close tag after its quoted value in the raw text oracle', () => {
