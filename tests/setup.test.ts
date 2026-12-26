@@ -47,6 +47,7 @@ import {
 	collectUnsafeCommentValues,
 	countHTMLChildren,
 	countHTMLLeaf,
+	defineShiftingHTMLValue,
 	countReachableHTMLNodes,
 	describeHTMLElements,
 	parseProvenanceOracle,
@@ -400,6 +401,18 @@ describe('setup - trapped test values', () => {
 		expect([...allowlist]).toEqual(['script', 'p', 'onclick', 'href', 'javascript'])
 		expect(() => allowlist.has('p')).toThrow('hostile option access')
 		expect(() => allowlist.size).toThrow('hostile option access')
+	})
+
+	it('answers each read of a shifting value in turn, repeats the last answer, and logs each read', () => {
+		const reads: string[] = []
+		const target = defineShiftingHTMLValue(
+			{ name: 'type', value: '' },
+			'value',
+			['checkbox', 'text'],
+			reads,
+		)
+		expect([target.value, target.value, target.value]).toEqual(['checkbox', 'text', 'text'])
+		expect(reads).toEqual(['checkbox', 'text', 'text'])
 	})
 
 	it('throws from every trapped value a structural read touches', () => {

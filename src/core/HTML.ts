@@ -29,6 +29,8 @@ import {
 import {
 	extractRegion,
 	foldNode,
+	lowercaseASCII,
+	matchesCheckboxElement,
 	matchesEmptyElement,
 	matchesHiddenElement,
 	mergeText,
@@ -60,10 +62,11 @@ import { HTMLStream } from './HTMLStream.js'
  *   each return a new `HTML`, and the root invariant (`category: 'document'`) always holds.
  * - **Traversal order.** `walk` and the queries built on it are depth-first, pre-order, and
  *   root-inclusive; `stream` is shallow - the root's direct children only.
- * - **The engines.** `sanitize` enforces a security floor no option can lower; `distill`
- *   extracts content, pruning boilerplate regions and hidden chrome first, then sanitizing
- *   with the defaults, then re-rooting and reducing to the content vocabulary, because
- *   content extraction is not a second security surface. Each composes the pure leaves in
+ * - **The engines.** `sanitize` enforces a security floor no option can lower, apart from an
+ *   inert checkbox under an `elements` allowlist that names `input`; `distill` extracts
+ *   content, pruning boilerplate regions and hidden chrome first, then sanitizing with the
+ *   defaults, then re-rooting and reducing to the content vocabulary, because content
+ *   extraction is not a second security surface. Each composes the pure leaves in
  *   `helpers.ts` over the bottom-up spines {@link pruneDocument} and {@link rewriteDocument}.
  * - **Provenance.** A derived handle records its lineage and resolves its spans on its
  *   first `span` call, so a pass whose result is never asked for a span pays no
@@ -259,6 +262,9 @@ export class HTML implements HTMLInterface {
 	 * documented on {@link HTMLSanitizeOptions} holds whatever the options say: an
 	 * `UNSAFE_ELEMENTS` subtree goes whole, a handler / `style` / `srcdoc` / namespaced
 	 * attribute always goes, and a URL survives only as a relative or allowed-scheme value.
+	 * The one exception is an `input` that {@link matchesCheckboxElement} accepts: when `elements`
+	 * names `input`, it becomes `<input type="checkbox" disabled>`, with `checked` when the
+	 * source carries it and no other attribute.
 	 * A `METADATA_ELEMENTS` member outside the allowlist goes whole, so a `title` never
 	 * becomes body text; any other element outside the allowlist is unwrapped to its
 	 * children rather than dropped. Unwrapping rejoins the text it splices together, so
@@ -302,8 +308,9 @@ export class HTML implements HTMLInterface {
 	 * matched by {@link matchesHiddenElement} (`HIDDEN_ELEMENTS`, `hidden`,
 	 * `aria-hidden="true"`, or inline `style` `display:none` / `visibility:hidden`) is
 	 * dropped whole; the survivors are sanitized with the
-	 * defaults, because distilling narrows content and never widens the security floor; the
-	 * document is re-rooted at its single `main`, or failing that its single `article`, when
+	 * defaults, because distilling narrows content and never widens the security floor, so no
+	 * `input` survives even when `elements` names it; the document is re-rooted at its single
+	 * `main`, or failing that its single `article`, when
 	 * exactly one exists; everything outside `elements` is unwrapped to its children, with one
 	 * space at each edge of an unwrapped `BLOCK_ELEMENTS` member that has children and sits
 	 * beneath no `pre` or `code` element that `elements` keeps, so its words stay apart; an
@@ -444,7 +451,8 @@ export class HTML implements HTMLInterface {
 		return literal
 	}
 
-	// Applies the floor, then the allowlist, then the attribute filter to one bottom-up node.
+	// Applies the floor, then the allowlist, then the attribute filter to one bottom-up node. A checkbox
+	// is built from fixed attributes, so nothing but its checked state crosses the floor.
 	#cleanNode(
 		node: HTMLNode,
 		elements: ReadonlySet<string>,
@@ -466,7 +474,24 @@ export class HTML implements HTMLInterface {
 		}
 		if (node.category !== 'element') return [node]
 		const name = node.name.toLowerCase()
-		if (UNSAFE_ELEMENTS.includes(name)) return []
+		if (UNSAFE_ELEMENTS.includes(name)) {
+			if (!elements.has('input') || !matchesCheckboxElement(node)) return []
+			const checked = attempt(() =>
+				node.attributes.some((attribute) => lowercaseASCII(attribute.name) === 'checked'),
+			)
+			return [
+				{
+					category: 'element',
+					name: 'input',
+					attributes: [
+						{ name: 'type', value: 'checkbox' },
+						...(checked.success && checked.value ? [{ name: 'checked' }] : []),
+						{ name: 'disabled' },
+					],
+					children: [],
+				},
+			]
+		}
 		if (!elements.has(name)) return METADATA_ELEMENTS.includes(name) ? [] : node.children
 		return [
 			{

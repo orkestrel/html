@@ -16,7 +16,8 @@ recovery. Part of the `@orkestrel` line.
 - **One AST, many projections.** Nodes are plain readonly data keyed by `category`; querying,
   rewriting, folding, streaming, sanitizing, and rendering are all operations over it.
 - **A real security floor.** `sanitize` removes unsafe subtrees whole, strips every handler and
-  styling attribute, and decodes a URL before judging its scheme — whatever the options say.
+  styling attribute, and decodes a URL before judging its scheme — whatever the options say. The one
+  exception is an inert, disabled checkbox, which it writes when `elements` names `input`.
 - **Bounded by design.** Every traversal and renderer is iterative, so malformed
   input degrades instead of exhausting the stack.
 

@@ -1,7 +1,15 @@
-import type { MatrixCase, StateScenario } from '@orkestrel/test'
-import type { HTMLNode } from '@src/core'
-import { filterMatrixDistinct, requireValue } from '@orkestrel/test'
-import { createHTML, renderHTML } from '@src/core'
+import type { MatrixCase, MatrixSubject, StateScenario } from '@orkestrel/test'
+import type { HTMLNode, HTMLSanitizeOptions } from '@src/core'
+import { isDeepStrictEqual } from 'node:util'
+import { buildMatrixSubjects, filterMatrixDistinct, requireValue } from '@orkestrel/test'
+import {
+	createHTML,
+	isElementNode,
+	MAX_DEPTH,
+	renderHTML,
+	SAFE_ATTRIBUTES,
+	SAFE_ELEMENTS,
+} from '@src/core'
 import { buildHostileHTMLAllowlists } from './setup.js'
 
 /** Resolves the workspace directory holding Markdown decision matrices for `@orkestrel/html`. */
@@ -16,6 +24,7 @@ export const HTML_SANITIZE_NODES: readonly string[] = Object.freeze([
 	'comment',
 	'doctype',
 	'unsafeElement',
+	'checkboxElement',
 	'metadataElement',
 	'disallowedElement',
 	'voidElement',
@@ -38,6 +47,7 @@ export const HTML_DISTILL_REGIONS: readonly string[] = Object.freeze([
 	'inlinePreformatted',
 	'linkWithBase',
 	'refusedBase',
+	'namedInput',
 	'hostileOption',
 ])
 
@@ -84,6 +94,7 @@ const RENDERED_OUTCOMES: Readonly<Record<string, string>> = Object.freeze({
 	'<table><tr><td></td><th></th><td>x</td></tr></table>': 'emptyCellRow',
 	' one two ': 'paddedWords',
 	'<a href="guide">doc</a>': 'relativeAnchor',
+	'<input type="checkbox" checked disabled>': 'inertCheckbox',
 })
 
 function formatRenderedOutput(document: ReturnType<typeof createHTML>['document']): string {
@@ -175,6 +186,29 @@ function collectSanitizeCases(): readonly MatrixCase[] {
 				rendered: formatRenderedOutput(
 					createHTML('<xmp><img src=x onerror=alert(1)></xmp>').sanitize({
 						elements: ['xmp', 'a', 'img'],
+					}).document,
+				),
+			},
+		},
+		{
+			label: 'sanitize/checkboxElement/default',
+			subject: { surface: 'sanitize', node: 'checkboxElement', allowlist: 'default' },
+			observed: {
+				disposition: 'dropped',
+				rendered: formatRenderedOutput(
+					createHTML('<input type="checkbox" checked>').sanitize().document,
+				),
+			},
+		},
+		{
+			label: 'sanitize/checkboxElement/widened',
+			subject: { surface: 'sanitize', node: 'checkboxElement', allowlist: 'widened' },
+			observed: {
+				disposition: 'retained',
+				rendered: formatRenderedOutput(
+					createHTML('<input type="checkbox" checked name="n" onclick="x()">').sanitize({
+						elements: ['input'],
+						attributes: ['name', 'onclick'],
 					}).document,
 				),
 			},
@@ -414,6 +448,18 @@ function collectDistillCases(): readonly MatrixCase[] {
 			},
 		},
 		{
+			label: 'distill/namedInput',
+			subject: { surface: 'distill', region: 'namedInput' },
+			observed: {
+				disposition: 'dropped',
+				rendered: formatRenderedOutput(
+					createHTML('<p><input type="checkbox" checked>body</p>').distill({
+						elements: ['p', 'input'],
+					}).document,
+				),
+			},
+		},
+		{
 			label: 'distill/linkWithBase',
 			subject: { surface: 'distill', region: 'linkWithBase' },
 			observed: {
@@ -482,6 +528,204 @@ export async function collectHTMLMatrixCases(): Promise<readonly MatrixCase[]> {
 		runStreamCase('closed', 'cancel'),
 	])
 	return filterMatrixDistinct([...collectSanitizeCases(), ...collectDistillCases(), ...streamCases])
+}
+
+/** Lists every value of each `checkbox.md` condition column, keyed by column. */
+export const CHECKBOX_AXES: Readonly<Record<string, readonly string[]>> = Object.freeze({
+	elements: Object.freeze(['default', 'named']),
+	attributes: Object.freeze(['default', 'empty', 'widened']),
+	type: Object.freeze([
+		'checkbox',
+		'foldedCheckbox',
+		'checkboxFirst',
+		'checkboxSecond',
+		'absent',
+		'valueless',
+		'blank',
+		'text',
+		'password',
+		'hidden',
+		'submit',
+		'image',
+		'file',
+		'radio',
+		'button',
+		'reset',
+		'padded',
+		'nullCharacter',
+		'kelvinSign',
+		'suffixed',
+	]),
+	mark: Object.freeze(['checked', 'unchecked']),
+	letters: Object.freeze(['lower', 'upperElement', 'upperAttribute', 'upperBoth']),
+	place: Object.freeze([
+		'paragraph',
+		'listItem',
+		'label',
+		'tableCell',
+		'unwrapped',
+		'removed',
+		'deep',
+	]),
+})
+
+/** Maps prose concepts in `checkbox.md` to the condition columns that ground them. */
+export const CHECKBOX_SPOKEN_RULES: ReadonlyArray<
+	readonly [pattern: RegExp, fields: readonly string[]]
+> = Object.freeze([
+	[/\bnamed\b|\bdefault elements\b/iu, ['elements']],
+	[/\battributes allowlist\b/iu, ['attributes']],
+	[/\btypes?\b/iu, ['type']],
+	[/\bmark\b/iu, ['mark']],
+	[/\bcapital letters\b/iu, ['letters']],
+	[/\bsubtree\b|\bdeepest level\b/iu, ['place']],
+])
+
+const CHECKBOX_TYPES: Readonly<Record<string, string>> = Object.freeze({
+	checkbox: ' type="checkbox"',
+	foldedCheckbox: ' type="ChEcKbOx"',
+	checkboxFirst: ' type="checkbox" type="text"',
+	checkboxSecond: ' type="text" type="checkbox"',
+	absent: '',
+	valueless: ' type',
+	blank: ' type=""',
+	text: ' type="text"',
+	password: ' type="password"',
+	hidden: ' type="hidden"',
+	submit: ' type="submit"',
+	image: ' type="image"',
+	file: ' type="file"',
+	radio: ' type="radio"',
+	button: ' type="button"',
+	reset: ' type="reset"',
+	padded: ' type=" checkbox "',
+	nullCharacter: ' type="check\u0000box"',
+	kelvinSign: ' type="chec\u212Abox"',
+	suffixed: ' type="checkboxes"',
+})
+
+const CHECKBOX_PLACES: Readonly<Record<string, readonly [lead: string, tail: string]>> =
+	Object.freeze({
+		paragraph: ['<p>', ' Weigh</p>'],
+		listItem: ['<ul><li>', ' Weigh</li></ul>'],
+		label: ['<p><label>', ' Weigh</label></p>'],
+		tableCell: ['<table><tbody><tr><td>', ' Weigh</td></tr></tbody></table>'],
+		unwrapped: ['<p><my-widget>', ' Weigh</my-widget></p>'],
+		removed: ['<form>', ' Weigh</form>'],
+		deep: ['<div>'.repeat(MAX_DEPTH), ` Weigh${'</div>'.repeat(MAX_DEPTH)}`],
+	})
+
+const CHECKBOX_WRITTEN: Readonly<Record<string, string>> = Object.freeze({
+	'': 'absent',
+	'type="checkbox" checked disabled': 'inertChecked',
+	'type="checkbox" disabled': 'inertUnchecked',
+})
+
+/** Lists the attribute names the `widened` value of `checkbox.md` admits. */
+export const CHECKBOX_WIDENED_ATTRIBUTES: readonly string[] = Object.freeze([
+	'name',
+	'form',
+	'onclick',
+	'autofocus',
+	'value',
+	'type',
+	'style',
+	'class',
+	'formaction',
+])
+
+/**
+ * Writes the HTML source one `checkbox.md` subject describes, with an attribute of every
+ * class the built element must lose.
+ *
+ * @param subject - One value of each condition column
+ * @returns The HTML source
+ */
+export function renderCheckboxSource(subject: MatrixSubject): string {
+	const type = requireValue(CHECKBOX_TYPES[String(subject.type)], 'Missing checkbox type')
+	const [lead, tail] = requireValue(
+		CHECKBOX_PLACES[String(subject.place)],
+		'Missing checkbox place',
+	)
+	const upper = String(subject.letters)
+	const name = upper === 'upperElement' || upper === 'upperBoth' ? 'INPUT' : 'input'
+	const written =
+		`${type}${subject.mark === 'checked' ? ' checked' : ''}` +
+		' name="n" form="f" value="v" class="c" style="color:red" onclick="x()"' +
+		' formaction="javascript:x" autofocus'
+	const attributes =
+		upper === 'upperAttribute' || upper === 'upperBoth'
+			? written.replace(/ [a-z]+/g, (attribute) => attribute.toUpperCase())
+			: written
+	return `${lead}<${name}${attributes}>${tail}`
+}
+
+/**
+ * Resolves the `sanitize` options one `checkbox.md` subject describes.
+ *
+ * @param subject - One value of each condition column
+ * @returns The options, holding no key a `default` value leaves out
+ */
+export function resolveCheckboxOptions(subject: MatrixSubject): HTMLSanitizeOptions {
+	return {
+		...(subject.elements === 'named' ? { elements: [...SAFE_ELEMENTS, 'label', 'input'] } : {}),
+		...(subject.attributes === 'empty' ? { attributes: [] } : {}),
+		...(subject.attributes === 'widened'
+			? { attributes: [...SAFE_ATTRIBUTES, ...CHECKBOX_WIDENED_ATTRIBUTES] }
+			: {}),
+	}
+}
+
+/**
+ * Sanitizes one `checkbox.md` subject and reads the `input` the result holds.
+ *
+ * @param subject - One value of each condition column
+ * @returns The matrix case
+ */
+export function observeCheckboxCase(subject: MatrixSubject): MatrixCase {
+	const options = resolveCheckboxOptions(subject)
+	const page = createHTML(renderCheckboxSource(subject)).sanitize(options)
+	const inputs = page.filter(isElementNode).filter((element) => element.name === 'input')
+	const again = createHTML(page.document).sanitize(options).document
+	const reparsed = createHTML(renderHTML(page.document)).sanitize(options).document
+	const written = inputs
+		.map((input) =>
+			input.attributes
+				.map(({ name, value }) => (value === undefined ? name : `${name}="${value}"`))
+				.join(' '),
+		)
+		.join(', ')
+	return {
+		label: Object.values(subject).join('/'),
+		subject,
+		observed: {
+			disposition: inputs.length === 0 ? 'dropped' : 'kept',
+			written: Object.hasOwn(CHECKBOX_WRITTEN, written)
+				? (CHECKBOX_WRITTEN[written] ?? written)
+				: written,
+			second: isDeepStrictEqual(again, page.document) ? 'equal' : 'changed',
+			reparse: isDeepStrictEqual(reparsed, page.document) ? 'equal' : 'changed',
+		},
+	}
+}
+
+/**
+ * Builds every combination of the `checkbox.md` axes, with `deep` taken at the first value of
+ * `attributes` and `letters` alone, because a parse past `MAX_DEPTH` opens no element that
+ * could read either.
+ *
+ * @returns The subjects
+ */
+export function buildCheckboxSubjects(): readonly MatrixSubject[] {
+	return buildMatrixSubjects(CHECKBOX_AXES).filter(
+		(subject) =>
+			subject.place !== 'deep' || (subject.attributes === 'default' && subject.letters === 'lower'),
+	)
+}
+
+/** Collects one real `sanitize` execution for every `buildCheckboxSubjects` subject. */
+export function collectCheckboxMatrixCases(): readonly MatrixCase[] {
+	return buildCheckboxSubjects().map((subject) => observeCheckboxCase(subject))
 }
 
 /** Describes the stateful reader context used by sequential `HTMLStream` scenarios. */

@@ -314,6 +314,31 @@ export function returnHTMLNonIterator(): number {
 }
 
 /**
+ * Replaces one property with an accessor that gives a different answer on each read.
+ *
+ * @param target - The object the accessor is defined on
+ * @param key - The property to replace
+ * @param answers - The answers in order; every read past the last repeats it
+ * @param reads - The log that receives each answer given
+ * @returns The target
+ */
+export function defineShiftingHTMLValue<T extends object>(
+	target: T,
+	key: string,
+	answers: readonly string[],
+	reads: string[],
+): T {
+	return Object.defineProperty(target, key, {
+		enumerable: true,
+		get(): string {
+			const answer = answers[Math.min(reads.length, answers.length - 1)] ?? ''
+			reads.push(answer)
+			return answer
+		},
+	})
+}
+
+/**
  * Builds the hostile allowlist shapes every shaping option must contain.
  *
  * @returns Throwing-iterator, throwing-proxy, and malformed-iterator collections

@@ -353,6 +353,34 @@ export function matchesHiddenElement(element: ElementNode): boolean {
 }
 
 /**
+ * Determines whether an element is a checkbox - an `input` whose first `type` attribute is
+ * `checkbox`, folded through {@link lowercaseASCII} and compared with no trim.
+ *
+ * @remarks
+ * The predicate behind the one exception of `UNSAFE_ELEMENTS`: `sanitize` writes an accepted
+ * element as an inert checkbox when the `elements` allowlist names `input`.
+ *
+ * @param element - The element to inspect; its children are not read
+ * @returns True if a browser reads the element as a checkbox; false otherwise
+ *
+ * @example
+ * ```ts
+ * import { matchesCheckboxElement, parseDocument } from '@orkestrel/html'
+ *
+ * const node = parseDocument('<input type="CheckBox" name="agree">').children[0]
+ * node?.category === 'element' ? matchesCheckboxElement(node) : false // true
+ * ```
+ */
+export function matchesCheckboxElement(element: ElementNode): boolean {
+	const outcome = attempt(
+		() =>
+			lowercaseASCII(element.name) === 'input' &&
+			lowercaseASCII(findAttribute(element, 'type') ?? '') === 'checkbox',
+	)
+	return outcome.success ? outcome.value : false
+}
+
+/**
  * Determines whether an element past {@link MAX_DEPTH} goes whole - its name is in
  * `UNSAFE_ELEMENTS` or `METADATA_ELEMENTS`, or {@link matchesHiddenElement} accepts it.
  *

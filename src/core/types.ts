@@ -561,9 +561,12 @@ export type HTMLTextMode = 'normal' | 'preserved' | 'cell' | 'row'
  * - `comments` - keep comment nodes; they are dropped by default.
  *
  * A wider allowlist must never become a hole, so these options sit on top of a floor
- * they cannot lower:
+ * they cannot lower, with the checkbox of the first rule as its one exception:
  * - every `UNSAFE_ELEMENTS` subtree is removed whole, never unwrapped, so its text can
- *   never resurface as content;
+ *   never resurface as content; when `elements` names `input`, an `input` that
+ *   {@link matchesCheckboxElement} accepts is replaced by an inert
+ *   `<input type="checkbox" disabled>`, with `checked` when the source carries it, whatever
+ *   `attributes` names;
  * - a `METADATA_ELEMENTS` member the allowlist does not name is removed whole, so a
  *   `title` never becomes body text;
  * - every case-insensitive `on*` handler attribute is removed, as are `style`, `srcdoc`,
@@ -618,7 +621,8 @@ export interface HTMLSanitizeOptions {
  * element matched by {@link matchesHiddenElement} (`HIDDEN_ELEMENTS`, `hidden`,
  * `aria-hidden="true"`, or inline `style` `display:none` / `visibility:hidden`); sanitizes with the
  * defaults, because content
- * extraction is not a second security surface; re-roots at the single `main` or single
+ * extraction is not a second security surface, so it keeps no `input` even when `elements`
+ * names it; re-roots at the single `main` or single
  * `article` when exactly one exists; keeps the `elements` set and unwraps everything else to
  * its children, with one space at each edge of an unwrapped `BLOCK_ELEMENTS` member that has
  * children and sits beneath no `pre` or `code` element the `elements` set keeps; collapses an

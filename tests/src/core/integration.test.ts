@@ -1,10 +1,13 @@
 import { fileURLToPath } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 import {
 	appendMatrixConflict,
 	collectMatrixOwed,
 	dropMatrixRow,
 	executeScenarios,
+	replaceMatrixObserved,
 	replaceMatrixWhy,
+	resolveMatrix,
 	scanMatrix,
 	scanMatrixCases,
 	scanMatrixConflicts,
@@ -15,9 +18,15 @@ import {
 	scanMatrixUnlisted,
 } from '@orkestrel/test'
 import { readMatrix } from '@orkestrel/test/server'
+import { createHTML } from '@src/core'
 import { describe, expect, it } from 'vitest'
+import { parseBaselineHandle, sanitizeBaselineHTML } from '../../setup.js'
 import {
+	buildCheckboxSubjects,
 	buildHTMLStreamScenarios,
+	CHECKBOX_AXES,
+	CHECKBOX_SPOKEN_RULES,
+	collectCheckboxMatrixCases,
 	collectHTMLMatrixCases,
 	createHTMLStreamScenarioContext,
 	HTML_DISTILL_REGIONS,
@@ -27,15 +36,19 @@ import {
 	HTML_STREAM_EVENTS,
 	HTML_STREAM_STATES,
 	HTML_SURFACES,
+	observeCheckboxCase,
+	renderCheckboxSource,
+	resolveCheckboxOptions,
 } from '../../setupServer.js'
 
 const MATRIX_DIRECTORY = fileURLToPath(HTML_MATRIX_DIRECTORY)
 const HTML_MATRIX = readMatrix(MATRIX_DIRECTORY, 'html')
+const CHECKBOX_MATRIX = readMatrix(MATRIX_DIRECTORY, 'checkbox')
 const STREAM_GUARDS = [{ surface: 'stream' }]
 
 describe('integration — html decision and transition matrix', () => {
 	it('passes structural and static conflict scans across ruled and today views', () => {
-		expect(HTML_MATRIX.rows).toHaveLength(33)
+		expect(HTML_MATRIX.rows).toHaveLength(36)
 		expect(HTML_MATRIX.findings).toEqual([])
 		expect(scanMatrix(HTML_MATRIX)).toEqual([])
 		expect(scanMatrixConflicts(HTML_MATRIX.rows, 'ruled')).toEqual([])
@@ -109,6 +122,109 @@ describe('integration — html decision and transition matrix', () => {
 		await expect(
 			executeScenarios(buildHTMLStreamScenarios(), createHTMLStreamScenarioContext),
 		).resolves.toBeUndefined()
+	})
+})
+
+describe('integration — checkbox decision matrix', () => {
+	it('passes structural, conflict, and owed scans', () => {
+		expect(CHECKBOX_MATRIX.rows).toHaveLength(10)
+		expect(CHECKBOX_MATRIX.findings).toEqual([])
+		expect(scanMatrix(CHECKBOX_MATRIX)).toEqual([])
+		expect(scanMatrixConflicts(CHECKBOX_MATRIX.rows, 'ruled')).toEqual([])
+		expect(scanMatrixConflicts(CHECKBOX_MATRIX.rows, 'today')).toEqual([])
+		expect(collectMatrixOwed([CHECKBOX_MATRIX])).toEqual([])
+	})
+
+	it('covers every value of every condition column', () => {
+		const columns = CHECKBOX_MATRIX.axes
+			.filter((axis) => axis.part === 'condition')
+			.map((axis) => axis.column)
+		expect(Object.keys(CHECKBOX_AXES)).toEqual(columns)
+		expect(
+			Object.entries(CHECKBOX_AXES).flatMap(([column, values]) =>
+				scanMatrixUnlisted(CHECKBOX_MATRIX, column, values),
+			),
+		).toEqual([])
+	})
+
+	it('matches a real sanitize of every combination with zero silent or idle rows', () => {
+		const cases = collectCheckboxMatrixCases()
+		const subjects = cases.map((entry) => entry.subject)
+
+		expect(scanMatrixCases(CHECKBOX_MATRIX, cases, 'today')).toEqual([])
+		expect(scanMatrixCases(CHECKBOX_MATRIX, cases, 'ruled')).toEqual([])
+		expect(
+			['disposition', 'written', 'second', 'reparse'].flatMap((key) =>
+				scanMatrixSilent(CHECKBOX_MATRIX, subjects, key, 'today'),
+			),
+		).toEqual([])
+		expect(scanMatrixIdle(CHECKBOX_MATRIX, subjects, 'today')).toEqual([])
+		expect(scanMatrixIdle(CHECKBOX_MATRIX, subjects, 'ruled')).toEqual([])
+	}, 60_000)
+
+	it('grounds every rationale concept in checked condition columns', () => {
+		expect(scanMatrixSpoken(CHECKBOX_MATRIX, CHECKBOX_SPOKEN_RULES)).toEqual([])
+	})
+
+	it('equals the baseline document for every combination the matrix drops', () => {
+		const dropped = buildCheckboxSubjects().filter(
+			(subject) => resolveMatrix(CHECKBOX_MATRIX, subject, 'today').disposition === 'dropped',
+		)
+		const changed = dropped.filter((subject) => {
+			const source = renderCheckboxSource(subject)
+			const options = resolveCheckboxOptions(subject)
+			return !isDeepStrictEqual(
+				createHTML(source).sanitize(options).document,
+				sanitizeBaselineHTML(parseBaselineHandle(source), options).document,
+			)
+		})
+		expect(dropped.length).toBeGreaterThan(0)
+		expect(changed).toEqual([])
+	}, 60_000)
+
+	it('catches one planted fault through each scanner', () => {
+		const subjects = buildCheckboxSubjects()
+		const kept = observeCheckboxCase({
+			elements: 'named',
+			attributes: 'default',
+			type: 'checkbox',
+			mark: 'checked',
+			letters: 'lower',
+			place: 'paragraph',
+		})
+		const conflicted = appendMatrixConflict(CHECKBOX_MATRIX, 'checkbox-6', 'disposition', 'kept')
+		const ungrounded = replaceMatrixWhy(
+			CHECKBOX_MATRIX,
+			'checkbox-9',
+			'A named input inside a removed subtree goes whole.',
+		)
+
+		expect(scanMatrix(conflicted).map((finding) => finding.rule)).toContain('conflict')
+		expect(scanMatrixConflicts(conflicted.rows, 'ruled').length).toBeGreaterThan(0)
+		expect(
+			Object.entries(CHECKBOX_AXES).flatMap(([column, values]) =>
+				scanMatrixUnlisted(CHECKBOX_MATRIX, column, [...values, `${column}Planted`]).map(
+					(finding) => finding.id,
+				),
+			),
+		).toEqual(Object.keys(CHECKBOX_AXES).map((column) => `${column}Planted`))
+		expect(
+			scanMatrixCases(CHECKBOX_MATRIX, [
+				replaceMatrixObserved(kept, 'written', 'type="checkbox" name="n" disabled'),
+			]).map((finding) => finding.rule),
+		).toEqual(['outcome'])
+		expect(
+			scanMatrixSilent(dropMatrixRow(CHECKBOX_MATRIX, 'checkbox-7'), subjects, 'written').length,
+		).toBeGreaterThan(0)
+		expect(
+			scanMatrixIdle(
+				CHECKBOX_MATRIX,
+				subjects.filter((subject) => subject.place !== 'deep'),
+			).map((finding) => finding.id),
+		).toEqual(['checkbox-10'])
+		expect(
+			scanMatrixSpoken(ungrounded, CHECKBOX_SPOKEN_RULES).map((finding) => finding.id),
+		).toEqual(['checkbox-9'])
 	})
 })
 

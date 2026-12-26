@@ -69,6 +69,7 @@ await new GuideCommand({
 		isTextNode,
 		lowercaseASCII,
 		matchesBlockElement,
+		matchesCheckboxElement,
 		matchesEmptyElement,
 		matchesHiddenElement,
 		matchesLiteralElement,
@@ -334,6 +335,14 @@ await new GuideCommand({
 					).sanitize({ attributes: ['align'] }).document,
 				),
 			).toBe('<table><tr><td align="center">c</td></tr></table><p>p</p>')
+
+			const task = createHTML(
+				'<li><input type="checkbox" checked name="done" onclick="steal()"> Weigh</li>',
+			)
+			expect(renderHTML(task.sanitize().document)).toBe('<li> Weigh</li>')
+			expect(renderHTML(task.sanitize({ elements: [...SAFE_ELEMENTS, 'input'] }).document)).toBe(
+				'<li><input type="checkbox" checked disabled> Weigh</li>',
+			)
 		})
 
 		it('distills a page to its content and keeps the handle a projection choice', () => {
@@ -485,6 +494,9 @@ await new GuideCommand({
 			)
 			expect(hiddenBlock === undefined ? false : matchesHiddenElement(hiddenBlock)).toBe(true)
 
+			const box = parseDocument('<input type="CheckBox" name="agree">').children.find(isElementNode)
+			expect(box === undefined ? false : matchesCheckboxElement(box)).toBe(true)
+
 			const spanTable = parseDocument(
 				'<table><tr><th colspan="2">Summary</th></tr><tr><td>A</td><td>1</td></tr></table>',
 			).children.find(isElementNode)
@@ -628,6 +640,9 @@ await new GuideCommand({
 				'renderHTML(createHTML(\'<img src="/x.png" alt="x">\').sanitize().document)\n// \'<img alt="x">\' - alt kept, resource src removed by the default attributes',
 				"renderHTML(createHTML('<a href=\"java&#115;cript:alert(1)\">bad</a>').sanitize().document)\n// '<a>bad</a>' - the entity-obfuscated scheme is decoded and refused",
 				'renderHTML(\n\tcreateHTML(\'<table><tr><td align=" Center ">c</td></tr></table><p align="center">p</p>\').sanitize(\n\t\t{ attributes: [\'align\'] },\n\t).document,\n)\n// \'<table><tr><td align="center">c</td></tr></table><p>p</p>\' - only a cell keeps trimmed lowercase align',
+				'\'<li><input type="checkbox" checked name="done" onclick="steal()"> Weigh</li>\',',
+				"renderHTML(task.sanitize().document) // '<li> Weigh</li>'",
+				"renderHTML(task.sanitize({ elements: [...SAFE_ELEMENTS, 'input'] }).document)\n// '<li><input type=\"checkbox\" checked disabled> Weigh</li>'",
 				'html: \'<nav>Menu</nav><main><h1>Title</h1><p>Read the <a href="/b">guide</a>.</p></main>\',',
 				"url: 'https://x.dev/docs/page',",
 				'const safe = page.sanitize()',
@@ -689,6 +704,8 @@ await new GuideCommand({
 				'HTML_MAX_ROWSPAN // 64',
 				'const hiddenBlock = parseDocument(\'<div style="display: none">note</div>\').children[0]',
 				"hiddenBlock?.category === 'element' ? matchesHiddenElement(hiddenBlock) : false // true",
+				'const box = parseDocument(\'<input type="CheckBox" name="agree">\').children[0]',
+				"box?.category === 'element' ? matchesCheckboxElement(box) : false // true",
 				"spanTable?.category === 'element' ? extractHTMLTableGrid(spanTable).columns : 0 // 2",
 				"matchesSafeURL('/a') // true - relative",
 				"matchesSafeURL('javascript:x') // false - refused whatever the scheme set says",

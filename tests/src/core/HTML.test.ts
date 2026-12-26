@@ -45,6 +45,7 @@ import {
 	buildShadowedHTMLAllowlist,
 	buildNestedHTMLDocument,
 	buildNestedHTMLSource,
+	defineShiftingHTMLValue,
 	distillBaselineHTML,
 	hasAdjacentHTMLText,
 	mutateHTMLPolicyCollections,
@@ -986,6 +987,243 @@ describe('HTML - sanitize floor', () => {
 		).sanitize().document
 		expect(renderHTML(once)).toBe('<a href="&amp;amp;x">one</a><a>two</a>')
 		expect(new HTML(once).sanitize().document).toEqual(once)
+	})
+})
+
+describe('HTML - inert checkbox', () => {
+	it.for([
+		['<input type=checkbox type=text>', '<input type="checkbox" disabled>'],
+		['<input type=text type=checkbox>', ''],
+		['<INPUT TYPE=CheckBox ONCLICK=x>', '<input type="checkbox" disabled>'],
+		[
+			'<input type="checkbox" formaction="javascript:x" form=f name=n>',
+			'<input type="checkbox" disabled>',
+		],
+		['<input/type=checkbox/checked/onfocus=x autofocus>', ''],
+		[
+			'<input/type="checkbox"/checked/onfocus=x autofocus>',
+			'<input type="checkbox" checked disabled>',
+		],
+		['<svg><input type=checkbox></svg>', ''],
+		['<math><mi><input type=checkbox></mi></math>', ''],
+		['<form><input type=checkbox></form>', ''],
+		['<button><input type=checkbox></button>', ''],
+		['<template><input type=checkbox></template>', ''],
+		['<title><input type=checkbox></title>', ''],
+		['<input type="&#99;heckbox" checked="false">', '<input type="checkbox" checked disabled>'],
+		['<input type="checkbox&#0;">', ''],
+		['<input type="checkbox\t">', ''],
+		['<input =type=checkbox>', ''],
+		['<input type="checkbox"><script>x()</script>', '<input type="checkbox" disabled>'],
+		['a<input type=checkbox>b</input>c', 'a<input type="checkbox" disabled>bc'],
+	] as const)('sanitizes %s to its inert form or to nothing', ([source, output]) => {
+		const options: HTMLSanitizeOptions = {
+			elements: [...SAFE_ELEMENTS, ...UNSAFE_ELEMENTS],
+			attributes: ['type', 'name', 'form', 'formaction', 'onclick', 'onfocus', 'autofocus'],
+			schemes: ['javascript'],
+		}
+		const clean = new HTML(source).sanitize(options).document
+		const rendered = renderHTML(clean)
+		expect(rendered).toBe(output)
+		const reparsed = parseDocument(rendered)
+		expect(reparsed).toEqual(clean)
+		expect(new HTML(clean).sanitize(options).document).toEqual(clean)
+		expect(new HTML(reparsed).sanitize(options).document).toEqual(clean)
+	})
+
+	it('returns a written task item byte for byte', () => {
+		const source =
+			'<ul><li><input type="checkbox" checked disabled> Weigh</li>' +
+			'<li><input type="checkbox" disabled> Mix</li></ul>'
+		const elements = [...SAFE_ELEMENTS, 'input']
+		expect(renderHTML(new HTML(source).sanitize({ elements }).document)).toBe(source)
+		expect(renderHTML(new HTML(source).sanitize().document)).toBe(
+			'<ul><li> Weigh</li><li> Mix</li></ul>',
+		)
+	})
+
+	it('removes every checkbox from a distilled document, even one its content set names', () => {
+		const page = new HTML('<p>a<input type="checkbox" checked>b</p>')
+		const elements = [...CONTENT_ELEMENTS, 'input']
+		expect(renderHTML(page.distill({ elements }).document)).toBe('<p>ab</p>')
+		expect(renderHTML(page.sanitize({ elements }).distill({ elements }).document)).toBe('<p>ab</p>')
+	})
+
+	it('lifts the floor for no other element an allowlist names beside input', () => {
+		const elements = [...SAFE_ELEMENTS, ...UNSAFE_ELEMENTS]
+		const outputs = UNSAFE_ELEMENTS.map((name) => {
+			const element: ElementNode = {
+				category: 'element',
+				name,
+				attributes: [{ name: 'type', value: 'checkbox' }],
+				children: [{ category: 'text', value: 'body' }],
+			}
+			const document: HTMLDocument = { category: 'document', children: [element] }
+			return [name, renderHTML(new HTML(document).sanitize({ elements }).document)]
+		}).filter(([, output]) => output !== '')
+		expect(outputs).toEqual([['input', '<input type="checkbox" disabled>']])
+	})
+
+	it('builds a hand-built checkbox with no child, no written value, and no shared node', () => {
+		const source: ElementNode = {
+			category: 'element',
+			name: 'INPUT',
+			attributes: [
+				{ name: 'STYLE', value: 'color:red' },
+				{ name: 'Checked', value: 'x"><script>' },
+				{ name: 'TYPE', value: 'CHECKBOX' },
+				{ name: 'type', value: 'image' },
+				{ name: 'disabled', value: 'x' },
+			],
+			children: [{ category: 'element', name: 'p', attributes: [], children: [] }],
+		}
+		const document: HTMLDocument = {
+			category: 'document',
+			children: [source, { ...source, attributes: [...source.attributes] }],
+		}
+		const clean = new HTML(document).sanitize({ elements: ['input', 'p'] }).document
+		const built = {
+			category: 'element',
+			name: 'input',
+			attributes: [{ name: 'type', value: 'checkbox' }, { name: 'checked' }, { name: 'disabled' }],
+			children: [],
+		}
+		expect(clean.children).toStrictEqual([built, built])
+		expect(clean.children[0]).not.toBe(clean.children[1])
+		expect(isHTMLDocument(clean)).toBe(true)
+	})
+
+	it('folds a checked name through lowercaseASCII, as a browser does', () => {
+		const outputs = ['CHECKED', 'chec\u212Aed'].map((name) => {
+			const document: HTMLDocument = {
+				category: 'document',
+				children: [
+					{
+						category: 'element',
+						name: 'input',
+						attributes: [{ name: 'type', value: 'checkbox' }, { name }],
+						children: [],
+					},
+				],
+			}
+			return renderHTML(new HTML(document).sanitize({ elements: ['input'] }).document)
+		})
+		expect(outputs).toEqual([
+			'<input type="checkbox" checked disabled>',
+			'<input type="checkbox" disabled>',
+		])
+	})
+
+	it('reads a shifting type one time and writes none of its answers', () => {
+		const outputs = [
+			['checkbox', 'image'],
+			['image', 'checkbox'],
+		].flatMap((answers) =>
+			[false, true].map((proxied) => {
+				const reads: string[] = []
+				const attribute = defineShiftingHTMLValue(
+					{ name: 'type', value: '' },
+					'value',
+					answers,
+					reads,
+				)
+				const document: HTMLDocument = {
+					category: 'document',
+					children: [
+						{
+							category: 'element',
+							name: 'input',
+							attributes: [proxied ? new Proxy(attribute, {}) : attribute],
+							children: [],
+						},
+					],
+				}
+				const clean = new HTML(document).sanitize({ elements: ['input'], attributes: ['type'] })
+				return [renderHTML(clean.document), reads]
+			}),
+		)
+		expect(outputs).toEqual([
+			['<input type="checkbox" disabled>', ['checkbox']],
+			['<input type="checkbox" disabled>', ['checkbox']],
+			['', ['image']],
+			['', ['image']],
+		])
+	})
+
+	it('keeps no element whose shifting name reads as input under an allowlist without input', () => {
+		const outputs = [
+			['script', 'input'],
+			['input', 'script'],
+		].map((answers) => {
+			const element: ElementNode = {
+				category: 'element',
+				name: 'input',
+				attributes: [{ name: 'type', value: 'checkbox' }],
+				children: [],
+			}
+			const document: HTMLDocument = {
+				category: 'document',
+				children: [defineShiftingHTMLValue(element, 'name', answers, [])],
+			}
+			return new HTML(document).sanitize({ elements: ['script', 'p'] }).document.children
+		})
+		expect(outputs).toEqual([[], []])
+	})
+
+	it('contains a throwing attribute read in the one element that holds it', () => {
+		const type = { name: 'type', value: 'checkbox' }
+		const trapped = Object.defineProperty({ name: '' }, 'name', { get: throwHostileHTMLAccess })
+		const outputs = [
+			[trapped, type],
+			[type, trapped],
+			[Object.defineProperty({ ...type }, 'value', { get: throwHostileHTMLAccess })],
+		].map((attributes) => {
+			const document: HTMLDocument = {
+				category: 'document',
+				children: [
+					{ category: 'element', name: 'input', attributes, children: [] },
+					{ category: 'text', value: 'kept' },
+				],
+			}
+			return renderHTML(new HTML(document).sanitize({ elements: ['input'] }).document)
+		})
+		expect(outputs).toEqual(['kept', '<input type="checkbox" disabled>kept', 'kept'])
+	})
+
+	it('keeps the exception unchanged after consumers attempt to mutate exported policy collections', () => {
+		try {
+			mutateHTMLPolicyCollections()
+			const page = new HTML('<input type="checkbox" name="n"><input type="text"><p>a</p>')
+			const elements = ['input', 'p']
+			expect(renderHTML(page.sanitize({ elements }).document)).toBe(
+				'<input type="checkbox" disabled><p>a</p>',
+			)
+			expect(renderHTML(page.sanitize().document)).toBe('<p>a</p>')
+		} finally {
+			restoreHTMLPolicyCollections()
+		}
+	})
+
+	it('answers a kept checkbox with the region of the tag it was built from', () => {
+		const clean = new HTML('<p>a<input type="checkbox" name="n">b</p>').sanitize({
+			elements: ['p', 'input'],
+		})
+		const box = clean.filter(isElementNode).find((element) => element.name === 'input')
+		expect(box === undefined ? undefined : clean.span(box)).toEqual({ start: 4, end: 36 })
+	})
+
+	it('keeps a checkbox at level MAX_DEPTH and drops one past it', () => {
+		const input: ElementNode = {
+			category: 'element',
+			name: 'input',
+			attributes: [{ name: 'type', value: 'checkbox' }],
+			children: [{ category: 'text', value: 'dropped' }],
+		}
+		const outputs = [MAX_DEPTH - 1, MAX_DEPTH].map((depth) => {
+			const page = new HTML(buildNestedHTMLDocument(depth, [input]))
+			return renderHTML(page.sanitize({ elements: ['input'] }).document)
+		})
+		expect(outputs).toEqual(['<input type="checkbox" disabled>', ''])
 	})
 })
 

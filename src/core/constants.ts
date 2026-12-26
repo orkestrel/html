@@ -611,8 +611,8 @@ export const IMPLIED_BARRIERS: Readonly<Record<string, readonly string[]>> = Obj
  * An element outside this set is unwrapped to its children rather than dropped, so
  * `HTMLSanitizeOptions.elements` narrows what is kept without destroying content; a
  * `METADATA_ELEMENTS` member outside the set goes whole, because its body is not page
- * content, and `UNSAFE_ELEMENTS` is the separate, unlowerable list of subtrees that are
- * removed whole.
+ * content, and `UNSAFE_ELEMENTS` is the separate list of subtrees that are removed whole
+ * whatever an option names, with a checkbox as its one exception.
  *
  * @example
  * ```ts
@@ -798,8 +798,8 @@ export const SAFE_URL_SCHEMES: readonly string[] = Object.freeze(['http', 'https
  * `sanitizeURL` does, and the values `distill` resolves against `HTMLDistillOptions.base`.
  *
  * @remarks
- * `action` and `formaction` are listed even though their elements are removed whole, because
- * a hand-built AST can carry them anywhere.
+ * `action` and `formaction` are listed even though their elements are removed whole, or built
+ * without them for a checkbox, because a hand-built AST can carry them anywhere.
  *
  * @example
  * ```ts
@@ -822,9 +822,13 @@ export const URL_ATTRIBUTES: readonly string[] = Object.freeze([
 
 /**
  * Names the hard floor of `sanitize` - elements whose entire subtree is removed, never
- * unwrapped, no matter what `HTMLSanitizeOptions` allows.
+ * unwrapped, no matter what `HTMLSanitizeOptions` allows. The one exception is a checkbox under
+ * an `elements` allowlist that names `input`.
  *
  * @remarks
+ * `sanitize` never copies that checkbox: it writes `<input type="checkbox" disabled>`, with
+ * `checked` when the source carries it, whatever else the source or `attributes` names.
+ *
  * Unwrapping is what makes these dangerous - the body of a `script`, `style`, `template`, or
  * `noscript` is text that becomes live markup the moment its wrapper disappears - so the
  * content goes with the element. A browser reads the body of `noembed`, `noframes`, `xmp`,

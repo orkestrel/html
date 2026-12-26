@@ -36,6 +36,7 @@ import {
 	lowercaseASCII,
 	matchesBlockElement,
 	matchesEmptyElement,
+	matchesCheckboxElement,
 	matchesHiddenElement,
 	matchesHTML,
 	matchesLineElement,
@@ -2822,6 +2823,33 @@ const THROWING_ELEMENT: ElementNode = {
 		throw new Error('throwing getter')
 	},
 }
+
+describe('matchesCheckboxElement', () => {
+	it('accepts an input whose first type is checkbox in any ASCII letter case and no other', () => {
+		const readings = parseDocument(
+			'<input type="checkbox"><INPUT TYPE=CheckBox><input type=checkbox type=text>' +
+				'<input type=text type=checkbox><input><input type><input type="">' +
+				'<input type=" checkbox "><input type="check\u0000box"><input type="chec\u212Abox">' +
+				'<input type="checkboxes"><input type="radio"><button type="checkbox"></button>',
+		).children.map((node) => node.category === 'element' && matchesCheckboxElement(node))
+		expect(readings).toEqual([true, true, true, ...Array.from({ length: 10 }, () => false)])
+	})
+
+	it('reads the first type of a hand-built element that repeats the attribute', () => {
+		const types = [
+			{ name: 'TYPE', value: 'CHECKBOX' },
+			{ name: 'type', value: 'text' },
+		]
+		const readings = [types, types.toReversed()].map((attributes) =>
+			matchesCheckboxElement({ category: 'element', name: 'Input', attributes, children: [] }),
+		)
+		expect(readings).toEqual([true, false])
+	})
+
+	it('answers false for an element whose name read throws', () => {
+		expect(matchesCheckboxElement(THROWING_ELEMENT)).toBe(false)
+	})
+})
 
 describe('matchesRefusedElement', () => {
 	it('accepts every unsafe, metadata, and hidden element and no other', () => {
