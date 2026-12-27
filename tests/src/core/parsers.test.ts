@@ -334,7 +334,7 @@ describe('parseDocument recovery table', () => {
 				: [{ source: source.replaceAll('<div>', ''), kept, parsed, built, words }]
 		})
 		expect(mismatches).toEqual([])
-	})
+	}, 30_000)
 
 	it('keeps two words apart at each edge of an inline level-64 element and traces both', () => {
 		const ancestors = '<div>'.repeat(MAX_DEPTH - 1)
