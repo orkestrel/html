@@ -2245,6 +2245,23 @@ describe('renderer equivalence', () => {
 		const document = parseDocument('<pre>line1\n\nline3</pre>')
 		expect(renderText(document)).toBe('line1\n\nline3')
 	})
+
+	it.each([
+		['<pre>two<br><br>x</pre>', 'two\n\nx'],
+		['<pre><code>two<br><br>x</code></pre>', 'two\n\nx'],
+		['<pre>two<BR><br><br>x</pre>', 'two\n\n\nx'],
+		['<pre>two\n<br>x</pre>', 'two\n\nx'],
+		['<pre>  two<br>  x</pre>', '  two\n  x'],
+		['<pre>two<br></pre>', 'two\n'],
+		// Control: the same breaks outside preformatted content are one boundary.
+		['<p>two<br><br>x</p>', 'two\nx'],
+		['<pre>two</pre><br><br><p>x</p>', 'two\nx'],
+	])(
+		'writes one newline for each line break within preformatted content, in %s',
+		(source, text) => {
+			expect(renderText(parseDocument(source))).toBe(text)
+		},
+	)
 })
 
 describe('AST walkers', () => {

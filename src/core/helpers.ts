@@ -1719,7 +1719,7 @@ export function renderHTML(node: HTMLNode): string {
  * @remarks
  * Block and line-break elements contribute newline boundaries, adjacent table cells use
  * tabs, and adjacent table rows use newlines. Whitespace collapses outside `pre`, `listing`,
- * and `textarea` elements and remains verbatim inside them. The bodies of `RAW_ELEMENTS` members
+ * and `textarea` elements and remains verbatim inside them, where each `br` is one newline. The bodies of `RAW_ELEMENTS` members
  * are excluded; title and textarea text remains. A text node shared by several positions renders
  * at each of them, and a container reached a second time renders its boundaries with no
  * children. A document or element past {@link MAX_DEPTH} renders the text
@@ -1767,7 +1767,11 @@ export function renderText(node: HTMLNode): string {
 			if (frame === undefined) continue
 			const current = frame.node
 			if (frame.final) {
-				if (current.category === 'element' && matchesLineElement(current.name)) {
+				if (
+					current.category === 'element' &&
+					matchesLineElement(current.name) &&
+					!(frame.preserved && current.name.toLowerCase() === 'br')
+				) {
 					segments.push({ value: '\n', mode: 'normal' })
 				}
 				continue
@@ -1806,7 +1810,10 @@ export function renderText(node: HTMLNode): string {
 				else rows.add(frame.parent)
 			}
 			if (name !== undefined && matchesLineElement(name))
-				segments.push({ value: '\n', mode: 'normal' })
+				segments.push({
+					value: '\n',
+					mode: name === 'br' && frame.preserved ? 'preserved' : 'normal',
+				})
 			stack.push({
 				node: current,
 				depth: frame.depth,
