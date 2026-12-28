@@ -11,6 +11,8 @@ import type {
 	HTMLOrigin,
 	HTMLOpenPosition,
 	HTMLPruneHandler,
+	HTMLPruneOptions,
+	HTMLPruneResult,
 	HTMLRawText,
 	HTMLRewriteHandler,
 	HTMLScan,
@@ -34,6 +36,7 @@ import {
 	parseInteger,
 	resolveOptions,
 } from '@orkestrel/contract'
+import { HTMLPruner } from './HTMLPruner.js'
 import {
 	BLOCK_ELEMENTS,
 	HIDDEN_ELEMENTS,
@@ -2602,4 +2605,27 @@ export function resolveDerivations(
 				: [],
 		),
 	)
+}
+
+/**
+ * Prunes navigation chrome, script/style nodes, cookie banners, and low-density boilerplate blocks
+ * from an HTML string or parsed {@link HTMLDocument} using composite text density (CETD).
+ *
+ * @param input - HTML source text or parsed AST root
+ * @param options - Optional CETD density, link ratio, minimum floor, roles, boilerplate tags, and sanitize toggle
+ * @returns Pruned AST root, dropped subtree count, character counts, and fallback flag
+ *
+ * @example
+ * ```ts
+ * import { pruneHTML } from '@orkestrel/html'
+ *
+ * const outcome = pruneHTML('<nav><a href="/">Home</a></nav><article><p>Body text.</p></article>')
+ * outcome.dropped // 1
+ * ```
+ */
+export function pruneHTML(
+	input: string | HTMLDocument,
+	options?: HTMLPruneOptions,
+): HTMLPruneResult {
+	return new HTMLPruner(options).prune(input)
 }

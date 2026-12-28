@@ -3174,3 +3174,98 @@ export const NAMED_ENTITIES: Readonly<Record<string, string>> = Object.freeze({
  * ```
  */
 export const MAX_DEPTH = 64
+
+/**
+ * Holds the default minimum composite text density score retained by {@link HTMLPruner}.
+ *
+ * @example
+ * ```ts
+ * import { HTML_PRUNE_DENSITY } from '@orkestrel/html'
+ *
+ * HTML_PRUNE_DENSITY // 2
+ * ```
+ */
+export const HTML_PRUNE_DENSITY = 2
+
+/**
+ * Holds the default maximum link-character ratio tolerated by {@link HTMLPruner} before pruning
+ * a candidate boilerplate block.
+ *
+ * @example
+ * ```ts
+ * import { HTML_PRUNE_LINK } from '@orkestrel/html'
+ *
+ * HTML_PRUNE_LINK // 0.5
+ * ```
+ */
+export const HTML_PRUNE_LINK = 0.5
+
+/**
+ * Holds the default minimum non-whitespace character count below which {@link HTMLPruner} falls
+ * back to keeping sanitized content intact on short snippets.
+ *
+ * @example
+ * ```ts
+ * import { HTML_PRUNE_MINIMUM } from '@orkestrel/html'
+ *
+ * HTML_PRUNE_MINIMUM // 32
+ * ```
+ */
+export const HTML_PRUNE_MINIMUM = 32
+
+/**
+ * Lists the ARIA landmark `role` names pruned whole by {@link HTMLPruner}.
+ *
+ * @example
+ * ```ts
+ * import { HTML_PRUNE_ROLES } from '@orkestrel/html'
+ *
+ * HTML_PRUNE_ROLES.includes('navigation') // true
+ * ```
+ */
+export const HTML_PRUNE_ROLES: readonly string[] = Object.freeze([
+	'banner',
+	'complementary',
+	'contentinfo',
+	'navigation',
+])
+
+/**
+ * Lists the default element tag names pruned whole by {@link HTMLPruner}.
+ *
+ * @example
+ * ```ts
+ * import { HTML_PRUNE_ELEMENTS } from '@orkestrel/html'
+ *
+ * HTML_PRUNE_ELEMENTS.includes('script') // true
+ * ```
+ */
+export const HTML_PRUNE_ELEMENTS: readonly string[] = Object.freeze([
+	...BOILERPLATE_ELEMENTS,
+	'noscript',
+	'script',
+	'style',
+])
+
+/**
+ * Lists whole-token class and id markers identifying cookie, consent, and modal boilerplate chrome
+ * for {@link HTMLPruner}.
+ *
+ * @example
+ * ```ts
+ * import { HTML_PRUNE_TOKENS } from '@orkestrel/html'
+ *
+ * HTML_PRUNE_TOKENS.includes('cookie') // true
+ * ```
+ */
+export const HTML_PRUNE_TOKENS: readonly string[] = Object.freeze([
+	'cookie',
+	'cookiebot',
+	'consent',
+	'gdpr',
+	'newsletter',
+	'onetrust',
+	'paywall',
+	'popup',
+	'promo',
+])

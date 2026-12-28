@@ -1,5 +1,6 @@
-import type { HTMLDocument, HTMLInterface } from './types.js'
+import type { HTMLDocument, HTMLInterface, HTMLPruneOptions, HTMLPrunerInterface } from './types.js'
 import { HTML } from './HTML.js'
+import { HTMLPruner } from './HTMLPruner.js'
 
 /**
  * Creates an HTML handle from an HTML string or an already-parsed {@link HTMLDocument} - the
@@ -36,4 +37,22 @@ import { HTML } from './HTML.js'
  */
 export function createHTML(input: string | HTMLDocument): HTMLInterface {
 	return new HTML(input)
+}
+
+/**
+ * Creates a reusable {@link HTMLPruner} configured with CETD boilerplate-pruning thresholds.
+ *
+ * @param options - Optional density, link ratio, minimum floor, roles, boilerplate tags, and sanitize toggle
+ * @returns An {@link HTMLPrunerInterface} instance
+ *
+ * @example
+ * ```ts
+ * import { createHTMLPruner } from '@orkestrel/html'
+ *
+ * const pruner = createHTMLPruner({ link: 0.5 })
+ * pruner.prune('<nav><a href="/">Home</a></nav><article><p>Body text.</p></article>').dropped // 1
+ * ```
+ */
+export function createHTMLPruner(options?: HTMLPruneOptions): HTMLPrunerInterface {
+	return new HTMLPruner(options)
 }

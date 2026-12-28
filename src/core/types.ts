@@ -862,3 +862,91 @@ export interface HTMLStreamInterface {
 	/** Exposes the stream over the children, in their order. */
 	readonly result: ReadableStream<HTMLNode>
 }
+
+/**
+ * Configures {@link HTMLPruner} and {@link pruneHTML} for composite text-density (CETD)
+ * boilerplate removal over a parsed {@link HTMLDocument}.
+ *
+ * @remarks
+ * - `density`: minimum composite text density score required to retain a non-protected container
+ *   when its text is sparse relative to markup tags and links. Default: `HTML_PRUNE_DENSITY`.
+ * - `link`: maximum link-character ratio (`0..1`) tolerated inside a candidate boilerplate container
+ *   before removal. Default: `HTML_PRUNE_LINK`.
+ * - `minimum`: minimum kept non-whitespace text character count below which the pruner falls back
+ *   to keeping the sanitized document intact on short fragments. Default: `HTML_PRUNE_MINIMUM`.
+ * - `roles`: ARIA `role` values removed whole. Default: `HTML_PRUNE_ROLES`.
+ * - `boilerplate`: element tag names removed whole. Default: `BOILERPLATE_ELEMENTS` plus `script`,
+ *   `style`, and `noscript`.
+ * - `sanitize`: when `true`, enforces the default sanitize floor on the pruned tree. Default: `true`.
+ *
+ * @example
+ * ```ts
+ * import type { HTMLPruneOptions } from '@orkestrel/html'
+ *
+ * const options: HTMLPruneOptions = { density: 2, link: 0.5, minimum: 40, sanitize: true }
+ * ```
+ */
+export interface HTMLPruneOptions {
+	/** Sets the minimum composite text density for candidate container blocks. */
+	readonly density?: number
+	/** Sets the maximum link-character ratio (`0..1`) before a container counts as boilerplate. */
+	readonly link?: number
+	/** Sets the minimum kept text characters before tiny-fragment fallback engages. */
+	readonly minimum?: number
+	/** Holds the ARIA landmark `role` names removed whole. */
+	readonly roles?: ReadonlySet<string> | readonly string[]
+	/** Holds the element tag names removed whole. */
+	readonly boilerplate?: ReadonlySet<string> | readonly string[]
+	/** Enforces the default sanitize floor on the pruned output when `true`. */
+	readonly sanitize?: boolean
+}
+
+/**
+ * Reports the pruned {@link HTMLDocument} alongside character-reduction counts and fallback state.
+ *
+ * @example
+ * ```ts
+ * import { pruneHTML } from '@orkestrel/html'
+ *
+ * const outcome = pruneHTML('<nav><a href="/">Home</a></nav><article><p>Body text.</p></article>')
+ * outcome.fallback // false
+ * ```
+ */
+export interface HTMLPruneResult {
+	/** Holds the pruned immutable AST root. */
+	readonly document: HTMLDocument
+	/** Holds the count of element subtrees removed whole. */
+	readonly dropped: number
+	/** Holds the input non-whitespace text character count. */
+	readonly original: number
+	/** Holds the output non-whitespace text character count. */
+	readonly kept: number
+	/** Reports whether tiny-fragment fallback preserved the sanitized document instead of erasing it. */
+	readonly fallback: boolean
+}
+
+/**
+ * Prunes navigation chrome, script/style nodes, and low-density boilerplate subtrees from an HTML
+ * document while preserving headings, paragraphs, code blocks, lists, and data tables.
+ *
+ * @example
+ * ```ts
+ * import { createHTMLPruner } from '@orkestrel/html'
+ *
+ * const pruner = createHTMLPruner()
+ * const outcome = pruner.prune('<nav>Menu</nav><main><p>Article content.</p></main>')
+ * outcome.dropped // 1
+ * ```
+ */
+export interface HTMLPrunerInterface {
+	/** Holds the resolved minimum composite text density threshold. */
+	readonly density: number
+	/** Holds the resolved maximum link-character ratio threshold (`0..1`). */
+	readonly link: number
+	/** Holds the resolved tiny-fragment fallback character floor. */
+	readonly minimum: number
+	/** Holds whether the default sanitize floor runs on pruned output. */
+	readonly sanitize: boolean
+	/** Prunes boilerplate from an HTML string or parsed {@link HTMLDocument}. */
+	prune(input: string | HTMLDocument): HTMLPruneResult
+}
